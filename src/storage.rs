@@ -13,6 +13,14 @@ pub struct Store {
     conn: Arc<Mutex<Connection>>,
 }
 
+/// One row of the global History view: a run and the rule it belongs to.
+#[derive(Clone, Debug)]
+pub struct RecentRun {
+    pub rule_id: Uuid,
+    pub rule_name: String,
+    pub run: RunRecord,
+}
+
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -434,6 +442,51 @@ impl Store {
         }
     }
 
+    /// Recent runs across every rule, joined with the rule's name, for the
+    /// global History view. Bodies are omitted like [`Store::list_runs`].
+    pub fn list_recent_runs(&self, limit: i64) -> Result<Vec<RecentRun>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT r.rule_id, COALESCE(rules.name, 'Deleted rule'),
+                    r.id, r.started_at, r.finished_at, r.exit_code, r.success, r.trigger, r.status
+             FROM runs r LEFT JOIN rules ON rules.id = r.rule_id
+             ORDER BY r.started_at DESC, r.id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<i64>>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, Option<String>>(8)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (rule_id, rule_name, id, started, finished, exit, success, trigger, status) = r?;
+            out.push(RecentRun {
+                rule_id: Uuid::parse_str(&rule_id).context("parse run's rule uuid")?,
+                rule_name,
+                run: RunRecord {
+                    id,
+                    started_at: parse_dt(&started)?,
+                    finished_at: parse_opt_dt(finished)?,
+                    exit_code: exit.map(|v| v as i32),
+                    success: success != 0,
+                    status: status.as_deref().map(LastStatus::from_str_lossy),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    trigger,
+                },
+            });
+        }
+        Ok(out)
+    }
+
     /// Close out runs left in the "started" state by a previous crash/quit and
     /// reset rules stuck as `Running` (nothing can be running at startup).
     pub fn reconcile_orphaned_runs(&self) -> Result<usize> {
@@ -612,6 +665,44 @@ mod tests {
         assert_eq!(runs[0].stdout, "", "list_runs must not carry output bodies");
         let full = store.get_run(run_id).unwrap().unwrap();
         assert_eq!(full.stdout, "out", "full record must carry captured output");
+    }
+
+    #[test]
+    fn recent_runs_join_rule_names_across_rules() {
+        let store = Store::open_in_memory().unwrap();
+        let alpha = Rule::new(
+            "alpha".into(),
+            "echo a".into(),
+            ShellKind::Direct,
+            Schedule::Interval { seconds: 5 },
+        );
+        let beta = Rule::new(
+            "beta".into(),
+            "echo b".into(),
+            ShellKind::Direct,
+            Schedule::Interval { seconds: 5 },
+        );
+        store.upsert_rule(&alpha).unwrap();
+        store.upsert_rule(&beta).unwrap();
+        let run_alpha = store.begin_run(alpha.id, Utc::now(), "manual").unwrap();
+        let run_beta = store.begin_run(beta.id, Utc::now(), "schedule").unwrap();
+
+        let recent = store.list_recent_runs(10).unwrap();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].run.id, run_beta, "newest run comes first");
+        assert_eq!(recent[0].rule_name, "beta");
+        assert_eq!(recent[0].run.trigger, "schedule");
+        assert_eq!(recent[1].run.id, run_alpha);
+        assert_eq!(recent[1].rule_name, "alpha");
+
+        store.delete_rule(alpha.id).unwrap();
+        let recent = store.list_recent_runs(10).unwrap();
+        assert_eq!(
+            recent.len(),
+            1,
+            "deleting a rule must cascade its run history"
+        );
+        assert_eq!(recent[0].rule_name, "beta");
     }
 
     #[test]
