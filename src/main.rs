@@ -2,7 +2,6 @@
 
 mod autostart;
 mod config;
-mod controller;
 mod envres;
 mod executor;
 mod icon;
@@ -12,23 +11,30 @@ mod scheduler;
 mod shell;
 mod storage;
 mod tray;
-
-slint::include_modules!();
+mod ui;
 
 use anyhow::Result;
-use slint::{ComponentHandle, TimerMode};
-use std::cell::Cell;
+use gpui_kit::assets::AllAssets;
+use gpui_kit::*;
+use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tray_icon::TrayIconEvent;
 use tray_icon::menu::MenuEvent;
+use ui::state::AppearanceMode;
+use ui::{Workbench, app, platform, theme};
 
 /// The log file is rotated (one previous file kept) once it passes this size.
 const LOG_ROTATE_BYTES: u64 = 1024 * 1024;
+
+/// The opened window and its workbench view, shared with the tray task so a
+/// tray click or a second launch can bring the window back.
+type WindowSlot = Rc<RefCell<Option<(AnyWindowHandle, Entity<Workbench>)>>>;
 
 /// Append-only log file that rotates itself to `<name>.1` once it passes
 /// [`LOG_ROTATE_BYTES`], so even a long-running instance stays bounded.
@@ -114,27 +120,6 @@ fn init_logging(data_dir: &Path) {
     }));
 }
 
-/// Bring the main window up on the rule list.
-fn show_window(weak: &slint::Weak<MainWindow>) {
-    if let Some(ui) = weak.upgrade() {
-        let _ = ui.show();
-        ui.set_active_view(0);
-    }
-}
-
-/// Bring the window up because Cronch was opened again: a hidden window opens
-/// on the rule list; a minimized or visible one comes back as it was, so an
-/// edit in progress is not lost.
-fn reveal_window(weak: &slint::Weak<MainWindow>) {
-    let Some(ui) = weak.upgrade() else { return };
-    if ui.window().is_visible() {
-        ui.window().set_minimized(false);
-        let _ = ui.show();
-    } else {
-        show_window(weak);
-    }
-}
-
 fn main() -> Result<()> {
     let dirs = config::project_dirs()?;
     let data_dir = config::data_dir(&dirs)?;
@@ -185,6 +170,7 @@ fn main() -> Result<()> {
         let _ = store.setting_set("first_run_seen", "1");
         let _ = store.setting_set("history_retention_days", "30");
     }
+    let show_banner = first_run && config::AUTOSTART_ON_FIRST_RUN;
 
     // Scheduler engine on its own thread with a tokio runtime.
     let (handle_tx, handle_rx) = std::sync::mpsc::channel();
@@ -213,105 +199,171 @@ fn main() -> Result<()> {
     let engine = handle_rx.recv().expect("receive engine handle");
     engine.startup_load();
 
-    // UI. The banner discloses the automatic launch-at-login, so it only
-    // shows when that actually happened.
-    let ui = MainWindow::new()?;
-    ui.set_show_first_run(first_run && config::AUTOSTART_ON_FIRST_RUN);
-    let _refresh_timer = controller::setup(&ui, store.clone(), engine.clone(), catalog.clone());
+    let appearance = AppearanceMode::from_str_lossy(
+        &store
+            .setting_get("appearance")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+    );
 
-    // Closing the window hides Cronch to the tray. Without a tray icon there
-    // would be no way back, so in that case closing quits instead.
-    let tray_ready = Rc::new(Cell::new(false));
-    {
-        let tray_ready = tray_ready.clone();
-        let engine = engine.clone();
-        ui.window().on_close_requested(move || {
-            if !tray_ready.get() {
-                engine.shutdown();
-                let _ = slint::quit_event_loop();
-            }
-            slint::CloseRequestResponse::HideWindow
-        });
-    }
+    let ui_store = store.clone();
+    let ui_engine = engine.clone();
+    let ui_catalog = catalog.clone();
+    let ui_dir = data_dir.clone();
+    let tray_engine = engine.clone();
+    let ui_request = show_request.clone();
 
-    // Tray icon + menu, polled on the main thread. The icon and the macOS
-    // reopen handler are set up on the first tick: both need the event loop
-    // to be running by then.
-    let tray_timer = slint::Timer::default();
-    {
-        let weak = ui.as_weak();
-        let engine = engine.clone();
-        let mut tray: Option<tray::Tray> = None;
-        let mut started = false;
-        tray_timer.start(TimerMode::Repeated, Duration::from_millis(150), move || {
-            if !started {
-                started = true;
-                reopen::install();
-                match tray::Tray::build() {
-                    Ok(t) => {
-                        tray = Some(t);
-                        tray_ready.set(true);
+    gpui_kit::application()
+        .with_assets(AllAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            cx.set_quit_mode(QuitMode::Explicit);
+            app::bind_keys(cx);
+            theme::apply(
+                cx,
+                appearance.is_dark(theme::is_dark(cx.window_appearance())),
+            );
+
+            // The tray icon owns the main-thread message loop, so it is created
+            // here, once the application event loop is running.
+            let tray_ready = Arc::new(AtomicBool::new(false));
+            let tray = match tray::Tray::build() {
+                Ok(tray) => {
+                    tray_ready.store(true, Ordering::Relaxed);
+                    Some(tray)
+                }
+                Err(e) => {
+                    log::error!("cannot create the tray icon: {e}");
+                    None
+                }
+            };
+
+            let window_handle: WindowSlot = Rc::new(RefCell::new(None));
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::centered(None, size(px(1180.), px(780.)), cx)),
+                window_min_size: Some(size(px(940.), px(600.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(config::APP_NAME.into()),
+                    appears_transparent: false,
+                    traffic_light_position: None,
+                }),
+                // Started at login: stay hidden in the tray. The first run
+                // shows the window so the autostart banner is actually read,
+                // and without a tray the window is the only way in.
+                show: !minimized || show_banner || tray.is_none(),
+                ..Default::default()
+            };
+
+            let handle_slot = window_handle.clone();
+            let task = gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| {
+                    Workbench::new(
+                        window,
+                        cx,
+                        ui_store,
+                        ui_engine,
+                        ui_catalog,
+                        ui_dir,
+                        tray_ready,
+                        show_banner,
+                    )
+                })
+            });
+            cx.spawn(async move |cx: &mut AsyncApp| match task.await {
+                Ok((handle, view)) => *handle_slot.borrow_mut() = Some((handle, view)),
+                Err(e) => {
+                    log::error!("cannot open the window: {e}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+
+            // Tray menu, tray clicks, a second launch asking for the window,
+            // and the macOS "reopen" Apple event, all polled on the main
+            // thread. The icon is only touched when the paused state flips.
+            let handle_slot = window_handle.clone();
+            let request = ui_request;
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                let mut started = false;
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(150))
+                        .await;
+                    if !started {
+                        // AppKit registers its default reopen handler while
+                        // launching; ours has to replace it once the loop runs.
+                        started = true;
+                        reopen::install();
                     }
-                    Err(e) => {
-                        log::error!("cannot create the tray icon: {e}");
-                        // The window is then the only way in; never leave it hidden.
-                        if let Some(ui) = weak.upgrade() {
-                            let _ = ui.show();
+
+                    let mut show = std::fs::remove_file(&request).is_ok();
+                    if reopen::take_request() {
+                        log::info!("Cronch was opened again; showing the window");
+                        show = true;
+                    }
+                    let mut add = false;
+                    let mut toggle = false;
+                    let mut quit = false;
+                    if let Some(tray) = &tray {
+                        while let Ok(event) = MenuEvent::receiver().try_recv() {
+                            let id = event.id();
+                            if id == &tray.id_add {
+                                add = true;
+                            } else if id == &tray.id_open {
+                                show = true;
+                            } else if id == &tray.id_toggle {
+                                toggle = true;
+                            } else if id == &tray.id_quit {
+                                quit = true;
+                            }
+                        }
+                        while let Ok(event) = TrayIconEvent::receiver().try_recv() {
+                            // Only left-clicks; right-click opens the menu.
+                            if let TrayIconEvent::Click { button, .. } = event
+                                && button == tray_icon::MouseButton::Left
+                            {
+                                show = true;
+                            }
                         }
                     }
-                }
-            }
-            // Another launch of Cronch asked for the window.
-            if std::fs::remove_file(&show_request).is_ok() {
-                log::info!("another launch asked for the window");
-                reveal_window(&weak);
-            }
-            // macOS: the running app was opened again (Dock icon, Finder, …).
-            if reopen::take_request() {
-                log::info!("Cronch was opened again; showing the window");
-                reveal_window(&weak);
-            }
-            let Some(tray) = &tray else { return };
-            while let Ok(ev) = MenuEvent::receiver().try_recv() {
-                let id = ev.id();
-                if id == &tray.id_add {
-                    if let Some(ui) = weak.upgrade() {
-                        let _ = ui.show();
-                        ui.invoke_request_add();
+
+                    if toggle {
+                        if tray_engine.is_paused() {
+                            tray_engine.resume_all();
+                        } else {
+                            tray_engine.pause_all();
+                        }
                     }
-                } else if id == &tray.id_open {
-                    show_window(&weak);
-                } else if id == &tray.id_toggle {
-                    if engine.is_paused() {
-                        engine.resume_all();
-                    } else {
-                        engine.pause_all();
+
+                    if (show || add)
+                        && let Some((handle, workbench)) = handle_slot.borrow().clone()
+                    {
+                        let result = handle.update(cx, |_, window, cx| {
+                            platform::show_window(window, cx);
+                            if add {
+                                workbench.update(cx, |workbench, cx| {
+                                    workbench.start_new_rule(window, cx)
+                                });
+                            }
+                        });
+                        if let Err(e) = result {
+                            log::warn!("cannot show the window: {e}");
+                        }
                     }
-                } else if id == &tray.id_quit {
-                    engine.shutdown();
-                    let _ = slint::quit_event_loop();
+
+                    if let Some(tray) = &tray {
+                        tray.set_paused(tray_engine.is_paused());
+                    }
+                    if quit {
+                        cx.update(|cx| cx.quit());
+                        break;
+                    }
                 }
-            }
-            while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
-                // Only react to left-clicks; right-click opens the context menu.
-                if let TrayIconEvent::Click { button, .. } = ev
-                    && button == tray_icon::MouseButton::Left
-                {
-                    show_window(&weak);
-                }
-            }
-            tray.set_paused(engine.is_paused());
+            })
+            .detach();
         });
-    }
 
-    // Start hidden when launched at login (unless it's the very first run).
-    if !minimized || first_run {
-        ui.show()?;
-    }
-
-    // Keep running with the window hidden: only Quit (or closing the window
-    // when there is no tray icon) ends the loop.
-    slint::run_event_loop_until_quit()?;
     // Stop the engine and wait for it: it broadcasts a shutdown to in-flight
     // jobs (killing their process groups) and closes their run rows before the
     // process exits, so quitting leaves nothing running behind.
@@ -322,7 +374,8 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{LOG_ROTATE_BYTES, RotatingLog};
+    use std::io::Write;
 
     #[test]
     fn log_file_rotates_while_running() {

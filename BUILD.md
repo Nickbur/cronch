@@ -18,7 +18,7 @@ builds, its log `cronch.log` (`%APPDATA%\burakov\Cronch\data` on Windows,
 terminal, and launch at login is never turned on automatically. So a debug build
 can run next to an installed Cronch without touching its rules or login item.
 
-> The first build compiles the whole dependency tree (Slint, winit, Tokio, …)
+> The first build compiles the whole dependency tree (GPUI, Tokio, …)
 > and takes a few minutes. Every build after that is fast.
 
 ---
@@ -88,8 +88,8 @@ winget install --id Rustlang.Rustup -e
 ```
 
 Accept the defaults (the `stable-msvc` toolchain). Cronch uses the Rust **2024
-edition**, so you need **Rust 1.85 or newer** — rustup installs the latest
-stable, which is fine.
+edition** and the GPUI Kit 0.13 UI stack, so you need **Rust 1.100 or newer** —
+rustup installs the latest stable, which is fine.
 
 Close and reopen your terminal, then verify:
 
@@ -181,8 +181,9 @@ rustc --version
 cargo --version
 ```
 
-(As on Windows, you need Rust 1.85+ for the 2024 edition; the latest stable is
-fine. Cronch builds on both Apple Silicon and Intel Macs.)
+(As on Windows, you need Rust 1.100+ for the 2024 edition and the GPUI Kit
+stack; the latest stable is fine. Cronch builds on both Apple Silicon and
+Intel Macs.)
 
 ### 3. Build
 

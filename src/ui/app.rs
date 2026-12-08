@@ -1,0 +1,519 @@
+//! The window shell: rail navigation, status bar, refresh loop and hotkeys.
+
+use super::Workbench;
+use super::platform;
+use super::state::{AppearanceMode, InspectorTab, Notice, View};
+use super::theme;
+use crate::scheduler::EngineHandle;
+use crate::shell::ShellCatalog;
+use crate::storage::Store;
+use gpui_kit::assets::IconName;
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::{ActiveTheme, Icon, Theme};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+actions!(cronch, [NewRule, FocusSearch, CancelOrClear, SaveOrRun]);
+
+/// Install the window's keyboard shortcuts. `secondary` is Ctrl on Windows
+/// and Linux, Cmd on macOS, so both spellings are registered explicitly.
+pub fn bind_keys(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    let keys = [
+        KeyBinding::new("cmd-n", NewRule, None),
+        KeyBinding::new("cmd-f", FocusSearch, None),
+        KeyBinding::new("escape", CancelOrClear, None),
+        KeyBinding::new("cmd-enter", SaveOrRun, None),
+    ];
+    #[cfg(not(target_os = "macos"))]
+    let keys = [
+        KeyBinding::new("ctrl-n", NewRule, None),
+        KeyBinding::new("ctrl-f", FocusSearch, None),
+        KeyBinding::new("escape", CancelOrClear, None),
+        KeyBinding::new("ctrl-enter", SaveOrRun, None),
+    ];
+    cx.bind_keys(keys);
+}
+
+impl Workbench {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        store: Store,
+        engine: EngineHandle,
+        catalog: Arc<ShellCatalog>,
+        data_dir: PathBuf,
+        tray_ready: Arc<AtomicBool>,
+        first_run: bool,
+    ) -> Self {
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search rules by name, command or status")
+        });
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Rule name"));
+        let command = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder("e.g. robocopy C:\\work D:\\backup /MIR")
+        });
+        let cron = cx.new(|cx| InputState::new(window, cx).placeholder("0 9 * * 1-5"));
+        let interval = cx.new(|cx| InputState::new(window, cx).placeholder("5"));
+        let once = cx.new(|cx| InputState::new(window, cx).placeholder("2030-01-01 09:00"));
+        let shell_path =
+            cx.new(|cx| InputState::new(window, cx).placeholder("C:\\Tools\\myshell.exe"));
+        let shell_args = cx.new(|cx| InputState::new(window, cx).placeholder("-c {cmd}"));
+        let working_dir = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Leave empty to use your home folder")
+        });
+        let timeout = cx.new(|cx| InputState::new(window, cx).placeholder("300"));
+        let env = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder("KEY=VALUE\nHTTP_PROXY=http://proxy:3128")
+        });
+        let retention = cx.new(|cx| InputState::new(window, cx).placeholder("30"));
+
+        // The search box filters the list live; every other field is read when
+        // the form is saved, so it needs no subscription.
+        cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+
+        let rules = store.list_rules().unwrap_or_default();
+        let selected = rules.first().map(|r| r.id);
+        let runs = selected
+            .and_then(|id| store.list_runs(id, 200).ok())
+            .unwrap_or_default();
+        let selected_run = runs.first().map(|r| r.id);
+        let selected_run_full = selected_run.and_then(|id| store.get_run(id).ok().flatten());
+        let history = store.list_recent_runs(300).unwrap_or_default();
+        let history_selected = history.first().map(|r| r.run.id);
+        let history_full = history_selected.and_then(|id| store.get_run(id).ok().flatten());
+
+        let appearance = AppearanceMode::from_str_lossy(
+            &store
+                .setting_get("appearance")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+        );
+        let dark = appearance.is_dark(theme::is_dark(cx.window_appearance()));
+
+        let tray = tray_ready;
+        let engine_on_close = engine.clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            if tray.load(Ordering::Relaxed) {
+                platform::hide_window(window, cx);
+                false
+            } else {
+                // No tray icon would mean no way back to a hidden window.
+                engine_on_close.shutdown();
+                cx.quit();
+                true
+            }
+        });
+
+        let mut this = Self {
+            store,
+            engine,
+            catalog,
+            data_dir,
+            view: View::Rules,
+            tab: InspectorTab::Setup,
+            rules_sig: super::state::rules_sig(&rules),
+            rules,
+            selected,
+            runs_sig: super::state::runs_sig(&runs),
+            runs,
+            selected_run,
+            selected_run_full,
+            history_sig: super::state::history_sig(&history),
+            history,
+            history_selected,
+            history_full,
+            draft: None,
+            edit_error: None,
+            confirm_delete: false,
+            search,
+            name,
+            command,
+            cron,
+            interval,
+            once,
+            shell_path,
+            shell_args,
+            working_dir,
+            timeout,
+            env,
+            retention,
+            focus_handle: cx.focus_handle(),
+            notice: None,
+            paused: false,
+            appearance,
+            dark,
+            autostart: crate::autostart::is_enabled(),
+            first_run,
+            settings_status: None,
+        };
+        this.paused = this.engine.is_paused();
+
+        window.focus(&this.focus_handle, cx);
+
+        // One-second refresh: live statuses, run history, notices and the
+        // system theme. The window redraws only when something really changed.
+        cx.spawn(
+            async move |this: WeakEntity<Workbench>, cx: &mut AsyncApp| loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1000))
+                    .await;
+                if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                    break;
+                }
+            },
+        )
+        .detach();
+
+        this
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.expired(Instant::now()))
+        {
+            self.notice = None;
+            changed = true;
+        }
+
+        let paused = self.engine.is_paused();
+        if paused != self.paused {
+            self.paused = paused;
+            changed = true;
+        }
+
+        let dark = self
+            .appearance
+            .is_dark(theme::is_dark(cx.window_appearance()));
+        if dark != self.dark {
+            theme::apply(cx, dark);
+            self.dark = dark;
+            changed = true;
+        }
+
+        changed |= self.refresh_rules();
+        if self.view == View::Rules && self.tab == InspectorTab::Runs && self.draft.is_none() {
+            changed |= self.refresh_runs();
+        }
+        if self.view == View::History {
+            changed |= self.refresh_history();
+        }
+
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Copy text to the clipboard and confirm it in the status bar.
+    pub(crate) fn copy(&mut self, text: impl Into<String>, what: &str, cx: &mut Context<Self>) {
+        let text = text.into();
+        if text.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.notice = Some(Notice::new(format!("{what} copied")));
+        cx.notify();
+    }
+
+    pub(crate) fn open_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_delete = false;
+        match view {
+            View::Rules => self.view = View::Rules,
+            View::History => {
+                self.view = View::History;
+                self.load_history();
+            }
+            View::Settings => {
+                self.open_settings(window, cx);
+                return;
+            }
+        }
+        cx.notify();
+    }
+
+    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.view = View::Rules;
+        self.search.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    fn cancel_or_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirm_delete {
+            self.cancel_delete(cx);
+            return;
+        }
+        let value = self.search.read(cx).value().to_string();
+        let search_focused = self.search.read(cx).focus_handle(cx).is_focused(window);
+        // Esc means "get me out of what I am in": the search box first, the
+        // form second. Clearing a filled search that does not have focus is
+        // still useful, so it takes precedence over an open form.
+        if search_focused || (!value.is_empty() && self.draft.is_none()) {
+            if !value.is_empty() {
+                self.search
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                cx.notify();
+            }
+            return;
+        }
+        if self.draft.is_some() {
+            self.cancel_edit(cx);
+        }
+    }
+
+    fn save_or_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft.is_some() {
+            self.save_editor(window, cx);
+        } else {
+            self.run_now(cx);
+        }
+    }
+
+    fn rail(&self, cx: &mut Context<Self>, theme: &Theme) -> AnyElement {
+        let mut col = div()
+            .w(px(60.))
+            .h_full()
+            .v_flex()
+            .items_center()
+            .pt_4()
+            .pb_3()
+            .gap_1()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border);
+
+        col = col.child(
+            div()
+                .size(px(30.))
+                .rounded(px(8.))
+                .bg(theme.primary)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme.primary_foreground)
+                .font_weight(FontWeight::BOLD)
+                .text_size(px(15.))
+                .child("C"),
+        );
+        col = col.child(div().h(px(14.)));
+
+        for (view, icon, label, id) in [
+            (View::Rules, IconName::SquareTerminal, "RULES", "rail-rules"),
+            (View::History, IconName::Clock, "HISTORY", "rail-history"),
+            (
+                View::Settings,
+                IconName::Settings,
+                "SETTINGS",
+                "rail-settings",
+            ),
+        ] {
+            col = col.child(self.rail_item(
+                id,
+                icon,
+                label,
+                self.view == view,
+                cx.listener(move |this, _, window, cx| this.open_view(view, window, cx)),
+                theme,
+            ));
+        }
+
+        col = col.child(div().flex_1());
+
+        let paused = self.paused;
+        col = col.child(self.rail_item(
+            "rail-pause",
+            if paused {
+                IconName::Play
+            } else {
+                IconName::Pause
+            },
+            if paused { "RESUME" } else { "PAUSE" },
+            paused,
+            cx.listener(|this, _, _, cx| {
+                // The engine applies pause/resume on its own thread; record the
+                // intended state now so the icon and the notice agree at once.
+                let paused = !this.engine.is_paused();
+                if paused {
+                    this.engine.pause_all();
+                } else {
+                    this.engine.resume_all();
+                }
+                this.paused = paused;
+                this.notice = Some(Notice::new(if paused {
+                    "Schedules paused"
+                } else {
+                    "Schedules resumed"
+                }));
+                cx.notify();
+            }),
+            theme,
+        ));
+
+        col.into_any_element()
+    }
+
+    fn rail_item(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        label: &'static str,
+        active: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        theme: &Theme,
+    ) -> AnyElement {
+        let fg = if active {
+            theme.primary
+        } else {
+            theme.muted_foreground
+        };
+        let hover = theme.list_hover;
+        div()
+            .id(id)
+            .w(px(44.))
+            .h(px(46.))
+            .v_flex()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(active, |el| el.bg(theme.primary.opacity(0.12)))
+            .when(!active, |el| el.hover(move |el| el.bg(hover)))
+            .on_click(on_click)
+            .child(Icon::new(icon).size(px(17.)).text_color(fg))
+            .child(
+                div()
+                    .text_size(px(9.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .child(label),
+            )
+            .into_any_element()
+    }
+
+    fn status_bar(&self, theme: &Theme) -> AnyElement {
+        let notice = self
+            .notice
+            .as_ref()
+            .filter(|n| !n.expired(Instant::now()))
+            .map(|n| n.text.clone());
+        let enabled = self.rules.iter().filter(|r| r.enabled).count();
+        let left = notice.unwrap_or_else(|| {
+            if self.rules.is_empty() {
+                "No rules yet".to_string()
+            } else {
+                format!("{enabled} of {} rules active", self.rules.len())
+            }
+        });
+        let hot = self.notice.is_some();
+
+        div()
+            .h(px(26.))
+            .px_3()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(theme.sidebar)
+            .text_size(px(11.))
+            .child(
+                div()
+                    .text_color(if hot {
+                        theme.primary
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(left),
+            )
+            .when(self.paused, |el| {
+                el.child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .text_color(theme.warning)
+                        .child(super::widgets::status_dot(theme.warning))
+                        .child("Schedules paused"),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+impl Focusable for Workbench {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for Workbench {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let body = match self.view {
+            View::Rules => self.rules_view(cx, &theme),
+            View::History => self.history_view(cx, &theme),
+            View::Settings => self.settings_view(cx, &theme),
+        };
+
+        // Actions are registered on the element tree, so they are re-attached
+        // every frame; each handler reaches the view through a weak handle.
+        let new_rule = cx.entity().downgrade();
+        let focus_search = cx.entity().downgrade();
+        let cancel_or_clear = cx.entity().downgrade();
+        let save_or_run = cx.entity().downgrade();
+
+        div()
+            .size_full()
+            .v_flex()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .text_sm()
+            .font_family(theme.font_family.clone())
+            .track_focus(&self.focus_handle)
+            .on_action(move |_: &NewRule, window, cx| {
+                new_rule
+                    .update(cx, |this, cx| this.start_new_rule(window, cx))
+                    .ok();
+            })
+            .on_action(move |_: &FocusSearch, window, cx| {
+                focus_search
+                    .update(cx, |this, cx| this.focus_search(window, cx))
+                    .ok();
+            })
+            .on_action(move |_: &CancelOrClear, window, cx| {
+                cancel_or_clear
+                    .update(cx, |this, cx| this.cancel_or_clear(window, cx))
+                    .ok();
+            })
+            .on_action(move |_: &SaveOrRun, window, cx| {
+                save_or_run
+                    .update(cx, |this, cx| this.save_or_run(window, cx))
+                    .ok();
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .h_flex()
+                    .child(self.rail(cx, &theme))
+                    .child(div().flex_1().min_w(px(0.)).h_full().child(body)),
+            )
+            .child(self.status_bar(&theme))
+    }
+}

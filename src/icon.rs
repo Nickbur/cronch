@@ -12,7 +12,7 @@ pub fn make_icon(active: bool) -> tray_icon::Icon {
     if !active {
         // Blend mostly toward luma (keep a hint of colour) while preserving
         // the alpha channel, so paused looks muted rather than a flat block.
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             let luma =
                 (0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32) as u16;
             px[0] = (px[0] as u16 / 5 + luma * 4 / 5) as u8;
