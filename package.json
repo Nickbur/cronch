@@ -4,18 +4,21 @@
     "version": "1.0.0",
     "license": "MIT OR Apache-2.0",
     "type": "module",
-    "description": "Command list for the Cronch Rust project — a convenience wrapper around cargo.",
+    "description": "Command list for the Cronch Rust project: cargo, plus the Node tools that check formatting and copy.",
     "scripts": {
         "serve": "cargo run",
         "fix": "prettier --write --log-level warn . && cargo fmt --all && cargo clippy --fix --allow-dirty --allow-staged --all-targets",
-        "build": "prettier --check . && cargo fmt --all --check && cargo clippy --all-targets -- -D warnings && cargo test --release && cargo build --release",
+        "build": "prettier --check . && node scripts/unslop-check.mjs && cargo fmt --all --check && cargo clippy --all-targets -- -D warnings && vitest run && cargo test --release && cargo build --release",
         "re-install-deps": "cargo clean && cargo build",
         "prepare": "husky || exit 0"
     },
     "devDependencies": {
+        "@vitest/coverage-v8": "5.0.3",
         "husky": "9.1.7",
         "lint-staged": "17.6.0",
-        "prettier": "3.9.9"
+        "prettier": "3.9.9",
+        "vite": "8.3.2",
+        "vitest": "5.0.3"
     },
     "lint-staged": {
         "*.rs": "rustfmt --edition 2024",

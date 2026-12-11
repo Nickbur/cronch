@@ -1,7 +1,7 @@
 //! Filesystem locations and app identity.
 //!
-//! Debug builds run as a separate "Cronch-Dev" app — their own data folder,
-//! database, log, login item and single-instance lock — so developing never
+//! Debug builds run as a separate "Cronch-Dev" app, with their own data folder,
+//! database, log, login item and single-instance lock, so developing never
 //! touches an installed Cronch.
 
 use anyhow::{Context, Result};
@@ -70,7 +70,8 @@ pub fn show_request_path(data_dir: &Path) -> PathBuf {
     data_dir.join("show-window.request")
 }
 
-/// The current user's home directory (fallback-safe).
+/// The current user's home directory. Falls back to `USERPROFILE`, then `HOME`,
+/// then `.` when the platform lookup fails.
 pub fn home_dir() -> PathBuf {
     if let Some(base) = BaseDirs::new() {
         return base.home_dir().to_path_buf();

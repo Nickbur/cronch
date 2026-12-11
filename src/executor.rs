@@ -90,8 +90,8 @@ enum Arg {
 }
 
 /// Expand an argument template, replacing the `{cmd}` placeholder with
-/// `command` as a single argument (the shell parses it — we never split the
-/// user command). The template is word-split with the platform's quoting rules
+/// `command` as a single argument: the shell parses it, the user command is
+/// never split. The template is word-split with the platform's quoting rules
 /// so `-c {cmd}`, `-c "{cmd}"` and `--opt={cmd}` all behave as written.
 fn render_template(template: &str, command: &str) -> Result<Vec<Arg>, String> {
     let words = crate::model::parse_arg_template(template)?;
@@ -168,7 +168,8 @@ fn build_command(
         }
     }
 
-    // Working directory: rule override, else the user's home.
+    // Without a directory of its own, a job starts in the user's home rather
+    // than in whatever directory the daemon was launched from.
     let cwd = rule
         .working_dir
         .clone()
@@ -180,7 +181,8 @@ fn build_command(
     }
     cmd.current_dir(&cwd);
 
-    // Environment: full login env, then per-rule overrides.
+    // Start from the resolved login environment, not this process's own (which
+    // can be minimal when started at login), then apply the rule's overrides.
     cmd.env_clear();
     for (k, v) in base_env.iter() {
         cmd.env(k, v);
@@ -214,9 +216,10 @@ fn build_command(
     Ok(cmd)
 }
 
-const MAX_CAPTURE: usize = 256 * 1024; // cap captured stream size
+/// Bytes kept from each of stdout and stderr; the rest is discarded.
+const MAX_CAPTURE: usize = 256 * 1024;
 const READ_CHUNK: usize = 16 * 1024;
-const TRUNCATED_MARKER: &str = "\n… [output truncated]";
+const TRUNCATED_MARKER: &str = "\n... [output truncated]";
 
 /// How long output is still collected after the command itself has exited.
 /// Whatever still holds the pipes open after that is a background process the
@@ -365,7 +368,7 @@ pub async fn execute(
 
     // Drain both pipes concurrently in their own tasks (a full pipe would
     // otherwise block the child). If a background process keeps a pipe open,
-    // its drain task simply outlives the run.
+    // its drain task outlives the run.
     let out_cap = SharedCapture::default();
     let err_cap = SharedCapture::default();
     let out_task = child
@@ -378,7 +381,7 @@ pub async fn execute(
         .map(|s| tokio::spawn(drain_stream(s, err_cap.clone())));
 
     // Owns the child (kill_on_drop) and resolves when the command itself
-    // exits — independently of its output, so once it has exited a timeout
+    // exits, independently of its output, so once it has exited a timeout
     // or cancel can no longer overrule the result.
     let mut exited: ExitHandle = tokio::spawn(async move { child.wait().await });
 

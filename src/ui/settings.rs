@@ -1,10 +1,10 @@
 //! The Settings view: appearance, startup, history retention, rules I/O, about.
 
 use super::Workbench;
-use super::format::parse_count;
+use super::format::{counted, parse_count};
 use super::platform;
-use super::state::{AppearanceMode, Notice};
-use super::theme;
+use super::state::{AppearanceMode, Notice, StatusLine};
+use super::theme::{self, RADIUS_CONTROL};
 use super::widgets::{divider, section_title, segment, setting_row};
 use crate::autostart;
 use crate::model::{LastStatus, Rule};
@@ -77,13 +77,21 @@ impl Workbench {
                 div()
                     .mb_2()
                     .p_3()
-                    .rounded(px(6.))
-                    .bg(theme.primary.opacity(0.08))
+                    .rounded(RADIUS_CONTROL)
+                    .bg(theme.secondary)
                     .border_1()
-                    .border_color(theme.primary.opacity(0.25))
-                    .text_size(px(11.))
-                    .text_color(theme.primary)
-                    .child(status.clone()),
+                    .border_color(if status.error {
+                        theme.danger
+                    } else {
+                        theme.border
+                    })
+                    .text_size(px(12.))
+                    .text_color(if status.error {
+                        theme.danger
+                    } else {
+                        theme.foreground
+                    })
+                    .child(status.text.clone()),
             );
         }
 
@@ -122,7 +130,7 @@ impl Workbench {
             .child(section_title("History", theme))
             .child(setting_row(
                 "Keep run history",
-                "Days to keep. 0 keeps every run.",
+                "Runs older than this are deleted. 0 keeps every run.",
                 div()
                     .h_flex()
                     .items_center()
@@ -150,7 +158,7 @@ impl Workbench {
             .child(section_title("Rules", theme))
             .child(setting_row(
                 "Export and import",
-                "A JSON file with every rule. Importing never overwrites: a duplicate id is added as a copy.",
+                "A JSON file with every rule. Importing never overwrites a rule: one that already exists is added as a copy.",
                 div()
                     .h_flex()
                     .gap_2()
@@ -294,33 +302,27 @@ impl Workbench {
     }
 
     fn set_autostart(&mut self, on: bool, cx: &mut Context<Self>) {
-        let (status, notice) = if on {
+        let status = if on {
             match autostart::enable() {
-                Ok(()) => (
-                    "Launch at login is on.",
-                    "Launch at login is on".to_string(),
-                ),
+                Ok(()) => StatusLine::info("Launch at login is on."),
                 Err(e) => {
                     log::warn!("cannot enable autostart: {e}");
-                    (
-                        "Could not enable launch at login.",
-                        "Could not enable launch at login".to_string(),
-                    )
+                    StatusLine::error(format!("Couldn't turn on launch at login: {e}"))
                 }
             }
         } else {
-            if let Err(e) = autostart::disable() {
-                log::warn!("cannot disable autostart: {e}");
+            match autostart::disable() {
+                Ok(()) => StatusLine::info("Launch at login is off."),
+                Err(e) => {
+                    log::warn!("cannot disable autostart: {e}");
+                    StatusLine::error(format!("Couldn't turn off launch at login: {e}"))
+                }
             }
-            (
-                "Launch at login is off.",
-                "Launch at login is off".to_string(),
-            )
         };
         // The OS login item is the single source of truth; no DB mirror.
         self.autostart = autostart::is_enabled();
-        self.settings_status = Some(status.to_string());
-        self.notice = Some(Notice::new(notice));
+        self.notice = Some(Notice::new(status.text.trim_end_matches('.')));
+        self.settings_status = Some(status);
         cx.notify();
     }
 
@@ -329,12 +331,14 @@ impl Workbench {
         let days = match parse_count(&raw, "History retention") {
             Ok(days) if days >= 0 => days,
             Ok(_) => {
-                self.settings_status = Some("Retention cannot be negative.".into());
+                self.settings_status = Some(StatusLine::error(
+                    "History retention can't be negative. Enter 0 or more days.",
+                ));
                 cx.notify();
                 return;
             }
             Err(e) => {
-                self.settings_status = Some(e);
+                self.settings_status = Some(StatusLine::error(format!("{e}.")));
                 cx.notify();
                 return;
             }
@@ -343,13 +347,17 @@ impl Workbench {
             .store
             .setting_set("history_retention_days", &days.to_string());
         let pruned = self.store.prune_history(days).unwrap_or(0);
-        self.settings_status = Some(if days == 0 {
+        let kept = counted(days as usize, "day", "days");
+        self.settings_status = Some(StatusLine::info(if days == 0 {
             "Keeping all run history.".to_string()
         } else if pruned > 0 {
-            format!("Keeping {days} days; removed {pruned} older runs.")
+            format!(
+                "Keeping {kept}. Removed {}.",
+                counted(pruned, "older run", "older runs")
+            )
         } else {
-            format!("Keeping {days} days.")
-        });
+            format!("Keeping {kept}.")
+        }));
         self.load_history();
         self.notice = Some(Notice::new("History retention saved"));
         cx.notify();
@@ -367,10 +375,10 @@ impl Workbench {
             let Some(file) = dialog.save_file().await else {
                 return;
             };
-            let message = write_rules_file(&store, file.path());
+            let status = write_rules_file(&store, file.path());
             this.update(cx, |this, cx| {
-                this.settings_status = Some(message.clone());
-                this.notice = Some(Notice::new(message));
+                this.notice = Some(Notice::new(status.text.clone()));
+                this.settings_status = Some(status);
                 cx.notify();
             })
             .ok();
@@ -388,7 +396,7 @@ impl Workbench {
             let Some(file) = dialog.pick_file().await else {
                 return;
             };
-            let message = import_rules_file(&store, &engine, file.path());
+            let status = import_rules_file(&store, &engine, file.path());
             this.update(cx, |this, cx| {
                 this.rules = this.store.list_rules().unwrap_or_default();
                 this.rules_sig = super::state::rules_sig(&this.rules);
@@ -399,8 +407,8 @@ impl Workbench {
                     this.selected = this.rules.first().map(|r| r.id);
                     this.load_runs();
                 }
-                this.settings_status = Some(message.clone());
-                this.notice = Some(Notice::new(message));
+                this.notice = Some(Notice::new(status.text.clone()));
+                this.settings_status = Some(status);
                 cx.notify();
             })
             .ok();
@@ -410,28 +418,36 @@ impl Workbench {
 }
 
 /// Write every rule to `path`, returning the status line for the UI.
-fn write_rules_file(store: &Store, path: &Path) -> String {
-    match store.list_rules() {
-        Ok(rules) => match serde_json::to_vec_pretty(&rules) {
-            Ok(bytes) => match std::fs::write(path, bytes) {
-                Ok(()) => format!("Exported {} rules.", rules.len()),
-                Err(e) => format!("Export failed: {e}"),
-            },
-            Err(e) => format!("Export failed: {e}"),
-        },
-        Err(e) => format!("Export failed: {e}"),
+fn write_rules_file(store: &Store, path: &Path) -> StatusLine {
+    let written = store
+        .list_rules()
+        .map_err(|e| e.to_string())
+        .and_then(|rules| {
+            let bytes = serde_json::to_vec_pretty(&rules).map_err(|e| e.to_string())?;
+            std::fs::write(path, bytes).map_err(|e| e.to_string())?;
+            Ok(rules.len())
+        });
+    match written {
+        Ok(n) => StatusLine::info(format!("Exported {}.", counted(n, "rule", "rules"))),
+        Err(e) => StatusLine::error(format!(
+            "Couldn't export: {e}. Pick another folder and try again."
+        )),
     }
 }
 
 /// Read rules from `path` into the store, returning the status line for the UI.
-fn import_rules_file(store: &Store, engine: &EngineHandle, path: &Path) -> String {
+fn import_rules_file(store: &Store, engine: &EngineHandle, path: &Path) -> StatusLine {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(e) => return format!("Import failed: {e}"),
+        Err(e) => return StatusLine::error(format!("Couldn't read the file: {e}.")),
     };
     let rules = match serde_json::from_slice::<Vec<Rule>>(&bytes) {
         Ok(rules) => rules,
-        Err(e) => return format!("Import failed: {e}"),
+        Err(e) => {
+            return StatusLine::error(format!(
+                "Couldn't import: this is not a rules file exported from Cronch ({e})."
+            ));
+        }
     };
 
     let mut imported = 0usize;
@@ -466,18 +482,27 @@ fn import_rules_file(store: &Store, engine: &EngineHandle, path: &Path) -> Strin
         }
     }
     engine.reload_all();
+    StatusLine::info(import_summary(imported, copies, skipped))
+}
 
+/// "Imported 3 rules (1 added as a copy, 2 skipped)." Skipped rules failed
+/// validation or could not be stored; the log names each one.
+fn import_summary(imported: usize, copies: usize, skipped: usize) -> String {
     let mut notes = Vec::new();
     if copies > 0 {
-        notes.push(format!("{copies} already existed, added as copies"));
+        notes.push(format!(
+            "{copies} added as {}",
+            if copies == 1 { "a copy" } else { "copies" }
+        ));
     }
     if skipped > 0 {
-        notes.push(format!("{skipped} invalid skipped"));
+        notes.push(format!("{skipped} skipped"));
     }
+    let rules = counted(imported, "rule", "rules");
     if notes.is_empty() {
-        format!("Imported {imported} rules.")
+        format!("Imported {rules}.")
     } else {
-        format!("Imported {imported} rules ({}).", notes.join("; "))
+        format!("Imported {rules} ({}).", notes.join(", "))
     }
 }
 
@@ -486,5 +511,21 @@ mod tests {
     #[test]
     fn docs_url_is_the_project_guide() {
         assert_eq!(super::DOCS_URL, "https://docs.burakov.net/cronch");
+    }
+
+    #[test]
+    fn import_summary_counts_copies_and_skips() {
+        use super::import_summary;
+        assert_eq!(import_summary(1, 0, 0), "Imported 1 rule.");
+        assert_eq!(import_summary(3, 0, 0), "Imported 3 rules.");
+        assert_eq!(
+            import_summary(3, 1, 2),
+            "Imported 3 rules (1 added as a copy, 2 skipped)."
+        );
+        assert_eq!(
+            import_summary(2, 2, 0),
+            "Imported 2 rules (2 added as copies)."
+        );
+        assert_eq!(import_summary(0, 0, 1), "Imported 0 rules (1 skipped).");
     }
 }

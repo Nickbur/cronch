@@ -5,94 +5,83 @@
 <h1 align="center">Cronch</h1>
 
 <p align="center">
-  <strong>Your computer, on schedule.</strong><br>
-  A quiet desktop scheduler for Windows and macOS. Run backups, clean-ups and scripts on time — and see exactly what happened.
+  A desktop task scheduler for Windows and macOS that lives in the system tray.<br>
+  It runs your commands on an interval, a cron expression or once, and keeps the output of every run.
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-1B1E23?style=flat-square" alt="Windows and macOS">
-  <img src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-B8860B?style=flat-square" alt="MIT or Apache-2.0">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-15191B?style=flat-square" alt="Windows and macOS">
+  <img src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-08705C?style=flat-square" alt="MIT or Apache-2.0">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/rules-dark.png" width="900" alt="Cronch rules list and rule inspector">
+  <img src="docs/screenshots/rules-dark.png" width="900" alt="Cronch: the rules list on the left, the selected rule with its command, schedule and last run on the right">
 </p>
 
-<p align="center"><sub>Rules, schedules and run history in one window. No browser, no account.</sub></p>
+## Why I made it
 
-## Why Cronch
+Every computer can schedule things. Windows has Task Scheduler, macOS has launchd, Unix has cron. They are reliable, and they are built for administrators: an XML task, a plist file, a line in a crontab. None of them shows at a glance what is scheduled, what ran last night and why it failed.
 
-Every computer can schedule things. Windows has Task Scheduler, macOS has launchd, and Unix has cron. They are reliable, and they are built for servers.
+I kept wanting to run a small script every morning or a backup every night, and scheduling it took more effort than writing it. So I built the tool I wanted: one window with my rules, the next and last run of each, and the output of every run. It sits in the tray and starts with the computer.
 
-Cronch is built for the computer on your desk.
-
-- A short list of jobs you can read at a glance.
-- A schedule you choose with buttons, not YAML.
-- A history with the output, exit code and duration of every run.
-- A tray icon, so the window is there when you need it and gone when you don't.
-
-No account. No cloud. No dashboard to check. Cronch is free and open source, under MIT or Apache-2.0.
+Cronch is free and open source, under MIT or Apache-2.0. It has no account and no cloud.
 
 ## A closer look
 
-### Every run leaves a trail
+### Run output
 
-<p align="center"><img src="docs/screenshots/runs-dark.png" width="900" alt="Run history with stdout and stderr for a failed run"></p>
+<p align="center"><img src="docs/screenshots/runs-dark.png" width="900" alt="The Runs tab of a rule: a list of runs and the stderr of a failed one"></p>
 
-The Runs tab keeps the last 200 runs for a rule. Pick one to see its output, exit code, duration and what triggered it. Long output is clipped on screen, but **Copy** keeps the whole thing.
+The Runs tab lists the last 200 runs of a rule. Pick one to see its stdout and stderr, exit code, duration and what started it: the schedule, a catch-up or you. The window shows the first 64 KB of a stream; Copy takes the whole of it.
 
-### One history for every rule
+### History across rules
 
-<p align="center"><img src="docs/screenshots/history-dark.png" width="900" alt="Global history across all rules"></p>
+<p align="center"><img src="docs/screenshots/history-dark.png" width="900" alt="History: runs from every rule, newest first, with the output of the selected run"></p>
 
-When something breaks at 2 a.m., you don't have to remember which rule it was. History lists runs from every rule, newest first, with the same output view.
+History lists the runs of every rule, newest first. When something broke overnight, you start from the failure and open its rule from there.
 
-### Adding a rule takes a minute
+### The rule editor
 
-<p align="center"><img src="docs/screenshots/editor-dark.png" width="900" alt="Rule editor with schedule, shell and options"></p>
+<p align="center"><img src="docs/screenshots/editor-dark.png" width="900" alt="The rule editor: name, command, schedule type, cron expression and shell"></p>
 
-Give it a name and a command, choose a shell, pick a schedule. Timeout, environment, working directory, catch-up and overlap are there when you need them — and out of the way when you don't.
+A rule is a name, a command and a schedule. The shell list shows only the shells found on your computer. Timeout, environment variables, working directory, catch-up and overlap sit under Advanced.
 
-### Light or dark, your call
+### Light theme
 
-<p align="center"><img src="docs/screenshots/rules-light.png" width="820" alt="Cronch in light mode"></p>
+<p align="center"><img src="docs/screenshots/rules-light.png" width="820" alt="Cronch in the light theme"></p>
 
-Cronch follows your system theme by default. You can pin light or dark in Settings.
+Cronch follows the system theme. Settings can pin it to light or dark.
 
 ## What it does
 
-- **Any command** — PowerShell, Command Prompt, bash, zsh, WSL, Git Bash, or a program run directly.
-- **Any schedule that fits** — every N seconds, minutes, hours or days; a standard cron expression; or one specific future time.
-- **Catch-up** — if the computer was asleep or off when a job was due, run it once when Cronch is back (or skip it).
-- **Overlap control** — skip, queue or run in parallel when the previous run is still going.
-- **Timeouts** — stop a stuck job after a limit you set.
-- **Environment and working directory** — per-rule `KEY=VALUE` variables and a folder to run in.
-- **Run now** — fire a rule by hand without changing its schedule.
-- **Readable history** — status, exit code, duration, trigger, stdout and stderr, with a retention period you choose.
-- **Import and export** — every rule as a JSON file.
-- **Tray-first** — close to the tray, launch at login, one instance.
-- **Light, dark or system theme** — plus a searchable rules list.
+- Runs any command in a shell it finds on your computer: Command Prompt, Windows PowerShell, PowerShell 7, Git Bash or WSL on Windows; zsh, bash, sh or fish on macOS. A rule can also use a custom shell or start a program directly, with no shell.
+- Schedules a rule every N seconds, minutes, hours or days, on a standard cron expression (5 fields, or 6 with seconds) or once at a set time.
+- Catches up after sleep: if a run was due while the computer slept or Cronch was closed, it runs once when Cronch is back, however many times it was missed. Per rule, you can skip missed runs instead.
+- Handles overlap per rule: skip the new run, queue it, or run both.
+- Stops a run that takes longer than its timeout, together with the processes it started.
+- Gives each rule its own environment variables and working directory, on top of your login environment, so a command finds the same tools it finds in your terminal.
+- Runs a rule by hand with Run now, without touching its schedule.
+- Keeps run history for as many days as you set, or forever.
+- Exports every rule to a JSON file and imports it on another computer. An import never overwrites a rule: one that already exists comes in as a copy.
+- Starts at login, hides to the tray when you close the window, and runs as a single instance.
 
-## How it works
+## How it runs
 
-1. **Add a rule.** A name, a command, and the shell to run it in.
-2. **Choose when.** Every few minutes, on a cron expression, or once at a specific time.
-3. **Leave it.** Cronch starts with your computer, runs in the tray, and records every run.
+Cronch is a desktop app, not a system service: rules run while it is running. That is why it starts at login and why closing the window only hides it. Quit it from the tray menu or from Settings.
 
-If a job was due while the computer was asleep, catch-up runs it once when Cronch is running again. If Cronch is quit, jobs don't run — it is a desktop app, not a system service, and that is on purpose.
+A run more than 5 minutes late counts as missed. With catch-up on, a rule runs once to make up for it; with catch-up off, the missed time is recorded as skipped and a one-time rule expires.
 
-## Private by default
+## Your data
 
-- Rules, settings and history live in a single SQLite database in your user data folder.
-- No account, no cloud, no telemetry, no analytics.
-- The only network traffic is what your own commands make.
-- Cronch runs commands with your user permissions and does not ask for administrator rights. Only add commands you trust.
+- Rules, settings and run history live in one SQLite database in your user data folder: `%APPDATA%\burakov\Cronch\data` on Windows, `~/Library/Application Support/net.burakov.Cronch` on macOS.
+- Cronch has no account, no telemetry and no analytics. It makes no network requests of its own; the only traffic is what your commands send.
+- Commands run with your user permissions. Cronch never asks for administrator rights. Add only commands you trust.
 
 ## Install
 
-The install guide and downloads live at **[docs.burakov.net/cronch](https://docs.burakov.net/cronch)**. Binary releases are published there as they ship.
+The install guide and downloads are at **[docs.burakov.net/cronch](https://docs.burakov.net/cronch)**. Binary releases appear there as they ship.
 
-Prefer to build it yourself? See [BUILD.md](BUILD.md). You need **Rust 1.100 or newer**:
+To build it yourself, see [BUILD.md](BUILD.md). It needs Rust 1.100 or newer:
 
 ```bash
 git clone https://github.com/Nickbur/cronch.git
@@ -100,63 +89,39 @@ cd cronch
 cargo build --release
 ```
 
-> Windows may show a SmartScreen warning for unsigned builds, and macOS may block the first launch of an unsigned app. That is expected until the binaries are signed and notarized; the install guide walks through it. An app that runs commands and starts at login looks a lot like malware to an operating system, so this is not a sign that something is wrong.
+Until the binaries are signed, Windows may show a SmartScreen warning and macOS may block the first launch. An app that runs commands and starts at login has the same shape as some malware, so the operating system asks first. The install guide shows how to let it through.
 
-## FAQ
+## Questions
 
-**Does Cronch need to be running?**
+**Can it run headless or as a Windows service?**
 
-Yes. It lives in the system tray and starts at login so your schedules keep running. Closing the window hides it; quit from the tray menu or Settings.
-
-**Can I use cron expressions?**
-
-Yes — standard 5-field expressions, or 6 fields with a leading seconds field.
-
-**What happens if my computer is asleep?**
-
-The next time Cronch is running, catch-up runs the missed job once (if enabled). Without catch-up, the occurrence is skipped.
-
-**Where is my data?**
-
-`%APPDATA%\burakov\Cronch\data` on Windows, `~/Library/Application Support/net.burakov.Cronch` on macOS.
+No. Cronch is a tray app by design. If you need jobs to run with nobody logged in, the operating system's scheduler is the right tool.
 
 **Is there a Linux version?**
 
-Not currently. Cronch targets Windows and macOS.
+Not now. Cronch is built and tested for Windows and macOS.
 
-**Can it run headless or as a service?**
+**Where are the logs?**
 
-No. Cronch is a tray app by design.
+A release build writes `cronch.log` to its data folder and rotates it at 1 MB. Each run's own output is in the Runs tab and in History.
 
-## Under the hood
+## Development
 
-Cronch is a native Rust application — no Electron, no bundled browser.
+Cronch is a native Rust application: [GPUI Kit](https://crates.io/crates/gpui-kit) 0.13 for the interface, SQLite through `rusqlite` for storage, `croner` and `chrono` for schedules, `tray-icon` for the tray, `auto-launch` for login items and Tokio for running commands. The scheduling engine runs on its own thread and writes every run to SQLite; the window reads it back once a second.
 
-- UI: [GPUI Kit](https://crates.io/crates/gpui-kit) 0.13 (GPUI Component)
-- Storage: SQLite via `rusqlite`
-- Scheduling: `croner` + `chrono`
-- Tray: `tray-icon`
-- Autostart: `auto-launch`
-- Async runtime: Tokio
-
-The engine runs on its own thread, writes every run to SQLite, and the UI refreshes once a second. The whole app compiles to a single executable of about 13 MB.
-
-## Contributing
-
-Issues and pull requests are welcome. Before sending a change, run:
+Issues and pull requests are welcome. Before you send a change, run:
 
 ```bash
-cargo fmt --all --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+npm install
+npm run build
 ```
 
-`npm run build` runs those plus a release build. See [BUILD.md](BUILD.md) for the toolchain and packaging notes.
+`npm run build` checks formatting (Prettier, rustfmt), runs the copy check in `scripts/unslop-check.mjs` with its tests, runs Clippy with warnings as errors and the Rust tests, then builds a release binary. A debug build (`cargo run`) runs as a separate app, Cronch-Dev, with its own data folder, so it never touches an installed Cronch. [BUILD.md](BUILD.md) has the toolchain and packaging notes.
 
 ## License
 
 Cronch is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
 
 <p align="center">
-  <sub>Made by <a href="https://burakov.net">burakov</a> · <a href="https://docs.burakov.net/cronch">User guide</a> · <a href="https://github.com/Nickbur/cronch/issues">Issues</a></sub>
+  <sub>Made by <a href="https://burakov.net">burakov</a> / <a href="https://docs.burakov.net/cronch">User guide</a> / <a href="https://github.com/Nickbur/cronch/issues">Issues</a></sub>
 </p>

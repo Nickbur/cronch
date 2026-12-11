@@ -21,7 +21,7 @@ use crate::storage::{RecentRun, Store};
 use editor::EditorDraft;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{Entity, FocusHandle};
-use state::{AppearanceMode, InspectorTab, Notice, View};
+use state::{AppearanceMode, InspectorTab, Notice, StatusLine, View};
 use std::path::PathBuf;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -79,7 +79,7 @@ pub struct Workbench {
     pub(crate) dark: bool,
     pub(crate) autostart: bool,
     pub(crate) first_run: bool,
-    pub(crate) settings_status: Option<String>,
+    pub(crate) settings_status: Option<StatusLine>,
 
     /// Content fingerprints, so a list is only redrawn when it really changed.
     pub(crate) rules_sig: u64,

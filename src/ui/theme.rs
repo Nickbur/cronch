@@ -1,4 +1,6 @@
-//! Cronch's visual theme: a graphite workbench with a yellow accent.
+//! Cronch's visual theme: graphite surfaces and a single accent, the teal of
+//! the logo's loop. Text uses the system font; the monospace family is kept
+//! for what is code (commands, cron expressions, paths, captured output).
 //!
 //! The palette is applied on top of the component library's default theme so
 //! every control (buttons, inputs, switches, scrollbars) picks it up. Mode and
@@ -7,7 +9,23 @@
 //! closure.
 
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Hsla, WindowAppearance, px, rgb};
+use gpui_kit::{App, FontFeatures, Hsla, Pixels, WindowAppearance, px, rgb};
+use std::sync::{Arc, LazyLock};
+
+/// Corner radius of controls: buttons, inputs, segments, code blocks. The
+/// passport takes it from the rounded corners of the logo's loop.
+pub const RADIUS_CONTROL: Pixels = px(6.);
+
+/// Corner radius of larger surfaces: rail items, notices, the logo tile.
+pub const RADIUS_PANEL: Pixels = px(10.);
+
+/// Digits of equal width in the UI font, so times and durations line up in a
+/// column without switching to the monospace family (which is kept for code).
+pub fn tabular_numbers() -> FontFeatures {
+    static TNUM: LazyLock<FontFeatures> =
+        LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+    TNUM.clone()
+}
 
 /// Convert a `0xRRGGBB` literal to the renderer's colour type.
 fn c(hex: u32) -> Hsla {
@@ -28,6 +46,11 @@ struct Palette {
     hover: u32,
     active: u32,
     input: u32,
+    /// Track of a switch that is off: at least 3:1 against the surfaces, so
+    /// "off" still reads as a control and not as a gap.
+    switch_off: u32,
+    /// Thumb of a switch, light in both modes like a physical toggle.
+    switch_thumb: u32,
     success: u32,
     danger: u32,
     warning: u32,
@@ -37,48 +60,55 @@ struct Palette {
     warning_fg: u32,
 }
 
+// Every text colour, status colours and the accent included, keeps at least
+// 4.5:1 against the background, panel, rail, hover and selection fills of its
+// mode. Status colours mark a status only, never decoration.
 const DARK: Palette = Palette {
-    bg: 0x14161A,
-    panel: 0x1A1D22,
-    rail: 0x0F1114,
-    line: 0x282D34,
-    text: 0xE8EAED,
-    muted: 0x98A0AA,
-    accent: 0xE9B949,
-    accent_hover: 0xF2C75F,
-    accent_active: 0xD4A435,
-    accent_fg: 0x1A1405,
-    hover: 0x21252B,
-    active: 0x2B2415,
-    input: 0x343B45,
-    success: 0x43C06A,
-    danger: 0xE05A4A,
-    warning: 0xE58339,
-    success_fg: 0x06110F,
-    danger_fg: 0xFFF5F3,
-    warning_fg: 0x1A0E03,
+    bg: 0x15191B,
+    panel: 0x1B2023,
+    rail: 0x101315,
+    line: 0x293034,
+    text: 0xE6EBEC,
+    muted: 0x9AA5A9,
+    accent: 0x33C3A0,
+    accent_hover: 0x4BD1B0,
+    accent_active: 0x26A887,
+    accent_fg: 0x04211A,
+    hover: 0x222829,
+    active: 0x183530,
+    input: 0x3A4347,
+    switch_off: 0x62707A,
+    switch_thumb: 0xE6EBEC,
+    success: 0x5CC16E,
+    danger: 0xEB776A,
+    warning: 0xE39A3B,
+    success_fg: 0x06170B,
+    danger_fg: 0x240806,
+    warning_fg: 0x241503,
 };
 
 const LIGHT: Palette = Palette {
-    bg: 0xF5F6F8,
-    panel: 0xFFFFFF,
-    rail: 0xECEEF1,
-    line: 0xDCE0E5,
-    text: 0x1B1E23,
-    muted: 0x667085,
-    accent: 0xB8860B,
-    accent_hover: 0xC9971A,
-    accent_active: 0x9C6B00,
-    accent_fg: 0x231A02,
-    hover: 0xF0F2F5,
-    active: 0xFAF0D7,
-    input: 0xC8CFD9,
-    success: 0x1E9E4A,
-    danger: 0xC43D2E,
-    warning: 0xC2410C,
-    success_fg: 0xFFFFFF,
-    danger_fg: 0xFFFFFF,
-    warning_fg: 0xFFFFFF,
+    bg: 0xEFF3F2,
+    panel: 0xF8FAF9,
+    rail: 0xE5EBE9,
+    line: 0xD2DBD8,
+    text: 0x152320,
+    muted: 0x56645F,
+    accent: 0x08705C,
+    accent_hover: 0x0A8069,
+    accent_active: 0x065E4D,
+    accent_fg: 0xF4FBF8,
+    hover: 0xE6ECEA,
+    active: 0xD6EBE5,
+    input: 0xB9C5C1,
+    switch_off: 0x7E8C87,
+    switch_thumb: 0xF8FAF9,
+    success: 0x18743A,
+    danger: 0xB4382B,
+    warning: 0x8F5305,
+    success_fg: 0xF8FAF9,
+    danger_fg: 0xF8FAF9,
+    warning_fg: 0xF8FAF9,
 };
 
 /// Whether a platform appearance is one of the dark variants.
@@ -143,8 +173,8 @@ pub fn apply(cx: &mut App, dark: bool) {
         theme.colors.tab_bar = c(p.panel);
         theme.colors.tab_bar_segmented = c(p.input);
         theme.colors.tab_foreground = c(p.muted);
-        theme.colors.switch = c(p.line);
-        theme.colors.switch_thumb = c(p.text);
+        theme.colors.switch = c(p.switch_off);
+        theme.colors.switch_thumb = c(p.switch_thumb);
         theme.colors.caret = c(p.accent);
         theme.colors.selection = selection;
         theme.colors.success = c(p.success);
@@ -191,7 +221,7 @@ pub fn apply(cx: &mut App, dark: bool) {
         theme.colors.button_info_foreground = c(p.accent_fg);
         theme.colors.group_box = c(p.panel);
         theme.colors.description_list_label = c(p.muted);
-        theme.radius = px(6.);
-        theme.radius_lg = px(10.);
+        theme.radius = RADIUS_CONTROL;
+        theme.radius_lg = RADIUS_PANEL;
     });
 }

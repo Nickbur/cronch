@@ -113,22 +113,22 @@ impl Schedule {
     }
 }
 
-fn plural(n: i64) -> &'static str {
-    if n == 1 { "" } else { "s" }
-}
-
+/// The interval in its largest whole unit, the way people say it after
+/// "every": "hour", "5 minutes", "90 seconds".
 fn humanize_secs(s: i64) -> String {
-    if s >= 86400 && s % 86400 == 0 {
-        let d = s / 86400;
-        format!("{d} day{}", plural(d))
+    let (n, unit) = if s >= 86400 && s % 86400 == 0 {
+        (s / 86400, "day")
     } else if s >= 3600 && s % 3600 == 0 {
-        let h = s / 3600;
-        format!("{h} hour{}", plural(h))
+        (s / 3600, "hour")
     } else if s >= 60 && s % 60 == 0 {
-        let m = s / 60;
-        format!("{m} minute{}", plural(m))
+        (s / 60, "minute")
     } else {
-        format!("{s} second{}", plural(s))
+        (s, "second")
+    };
+    if n == 1 {
+        unit.to_string()
+    } else {
+        format!("{n} {unit}s")
     }
 }
 
@@ -449,6 +449,26 @@ mod tests {
     /// Monday 2026-10-05 00:00 local time.
     fn monday() -> DateTime<Local> {
         Local.with_ymd_and_hms(2026, 10, 5, 0, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn intervals_read_the_way_people_say_them() {
+        let every = |seconds| Schedule::Interval { seconds }.describe();
+        assert_eq!(every(3600), "Every hour");
+        assert_eq!(every(86_400), "Every day");
+        assert_eq!(every(60), "Every minute");
+        assert_eq!(every(1), "Every second");
+        assert_eq!(every(300), "Every 5 minutes");
+        assert_eq!(every(7200), "Every 2 hours");
+        assert_eq!(every(172_800), "Every 2 days");
+        assert_eq!(every(90), "Every 90 seconds", "no whole minute, so seconds");
+        assert_eq!(
+            Schedule::Cron {
+                expr: "0 2 * * *".into()
+            }
+            .describe(),
+            "Cron: 0 2 * * *"
+        );
     }
 
     #[test]

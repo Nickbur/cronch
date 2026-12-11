@@ -1,9 +1,9 @@
 //! Login-environment resolution.
 //!
-//! A tray daemon started at login can inherit a minimal environment — most
+//! A tray daemon started at login can inherit a minimal environment, most
 //! painfully on macOS, where a LaunchAgent gets a bare `PATH` and commands like
-//! `node`/`python`/`git` fail even though they work in a terminal. We resolve
-//! the user's real login environment once at startup and hand it to every job.
+//! `node`/`python`/`git` fail even though they work in a terminal. The user's
+//! real login environment is resolved once at startup and handed to every job.
 
 #[derive(Clone, Debug, Default)]
 pub struct BaseEnv {
@@ -82,7 +82,7 @@ fn resolve_platform() -> Vec<(String, String)> {
 }
 
 /// Run `shell <flags> -c` with a script that prints the environment as
-/// NUL-separated `KEY=VALUE` pairs between two markers. The markers let us skip
+/// NUL-separated `KEY=VALUE` pairs between two markers. The markers skip
 /// anything the startup files print, and NUL separation keeps multi-line
 /// values intact. Returns `None` on failure or timeout (the shell and anything
 /// it started are then killed so the helper thread can wind down).
@@ -189,7 +189,8 @@ mod tests {
 
     #[test]
     fn extract_env_skips_noise_and_keeps_multiline_values() {
-        let out = b"Welcome!\nM__A=1\0MULTI=line1\nline2\0=bad\0M__ trailing";
+        let out = b"Last login: Wed Dec  9 08:14:02 on ttys001\n\
+            M__A=1\0MULTI=line1\nline2\0=bad\0M__ trailing";
         let vars = extract_env(out, "M__").expect("both markers present");
         assert_eq!(vars.get("A").map(String::as_str), Some("1"));
         assert_eq!(

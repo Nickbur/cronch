@@ -126,7 +126,7 @@ pub fn shell_options(catalog: &ShellCatalog, missing: Option<&str>) -> Vec<Shell
         });
     }
     options.push(ShellOption {
-        label: "Custom…".into(),
+        label: "Custom...".into(),
         choice: ShellChoice::Custom {
             path: String::new(),
             arg_template: "-c {cmd}".into(),
@@ -631,7 +631,7 @@ mod tests {
             ShellChoice::Detected("zsh".into()),
             "a missing shell stays selectable"
         );
-        assert_eq!(options[2].label, "Custom…");
+        assert_eq!(options[2].label, "Custom...");
         assert_eq!(options[3].choice, ShellChoice::Direct);
     }
 }

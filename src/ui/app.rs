@@ -1,9 +1,10 @@
 //! The window shell: rail navigation, status bar, refresh loop and hotkeys.
 
 use super::Workbench;
+use super::format::counted;
 use super::platform;
 use super::state::{AppearanceMode, InspectorTab, Notice, View};
-use super::theme;
+use super::theme::{self, RADIUS_CONTROL};
 use crate::scheduler::EngineHandle;
 use crate::shell::ShellCatalog;
 use crate::storage::Store;
@@ -14,11 +15,20 @@ use gpui_kit::component::{ActiveTheme, Icon, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 actions!(cronch, [NewRule, FocusSearch, CancelOrClear, SaveOrRun]);
+
+/// The app icon shown at the top of the rail. Decoded once: GPUI caches the
+/// image by its id, which hashes the bytes.
+static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        include_bytes!("../../assets/icon.png").to_vec(),
+    ))
+});
 
 /// Install the window's keyboard shortcuts. `secondary` is Ctrl on Windows
 /// and Linux, Cmd on macOS, so both spellings are registered explicitly.
@@ -41,7 +51,10 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 impl Workbench {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the window owns every long-lived handle; main builds them once and hands them over"
+    )]
     pub fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -297,28 +310,16 @@ impl Workbench {
             .border_r_1()
             .border_color(theme.sidebar_border);
 
-        col = col.child(
-            div()
-                .size(px(30.))
-                .rounded(px(8.))
-                .bg(theme.primary)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(theme.primary_foreground)
-                .font_weight(FontWeight::BOLD)
-                .text_size(px(15.))
-                .child("C"),
-        );
-        col = col.child(div().h(px(14.)));
+        col = col.child(img(LOGO.clone()).size(px(32.)));
+        col = col.child(div().h(px(12.)));
 
         for (view, icon, label, id) in [
-            (View::Rules, IconName::SquareTerminal, "RULES", "rail-rules"),
-            (View::History, IconName::Clock, "HISTORY", "rail-history"),
+            (View::Rules, IconName::SquareTerminal, "Rules", "rail-rules"),
+            (View::History, IconName::Clock, "History", "rail-history"),
             (
                 View::Settings,
                 IconName::Settings,
-                "SETTINGS",
+                "Settings",
                 "rail-settings",
             ),
         ] {
@@ -342,7 +343,7 @@ impl Workbench {
             } else {
                 IconName::Pause
             },
-            if paused { "RESUME" } else { "PAUSE" },
+            if paused { "Resume" } else { "Pause" },
             paused,
             cx.listener(|this, _, _, cx| {
                 // The engine applies pause/resume on its own thread; record the
@@ -390,7 +391,7 @@ impl Workbench {
             .items_center()
             .justify_center()
             .gap_1()
-            .rounded(px(8.))
+            .rounded(RADIUS_CONTROL)
             .cursor_pointer()
             .when(active, |el| el.bg(theme.primary.opacity(0.12)))
             .when(!active, |el| el.hover(move |el| el.bg(hover)))
@@ -398,7 +399,7 @@ impl Workbench {
             .child(Icon::new(icon).size(px(17.)).text_color(fg))
             .child(
                 div()
-                    .text_size(px(9.))
+                    .text_size(px(10.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
                     .child(label),
@@ -417,7 +418,10 @@ impl Workbench {
             if self.rules.is_empty() {
                 "No rules yet".to_string()
             } else {
-                format!("{enabled} of {} rules active", self.rules.len())
+                format!(
+                    "{enabled} of {} active",
+                    counted(self.rules.len(), "rule", "rules")
+                )
             }
         });
         let hot = self.notice.is_some();

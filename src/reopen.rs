@@ -1,11 +1,11 @@
 //! macOS "reopen": clicking Cronch's Dock icon, or opening the app again from
 //! Finder, Launchpad or Spotlight while it runs, does not start a second
-//! process — the system sends the running instance a reopen Apple event.
-//! Cronch answers it by bringing its window up. (A second *process*, e.g. the
-//! binary started again from a terminal, takes the show-request path in
-//! `main.rs` instead.)
+//! process. The system sends the running instance a reopen Apple event
+//! instead, and Cronch answers it by bringing its window up. (A second
+//! *process*, e.g. the binary started again from a terminal, takes the
+//! show-request path in `main.rs`.)
 //!
-//! winit does not surface this event, so a handler is registered with
+//! GPUI does not surface this event, so a handler is registered with
 //! `NSAppleEventManager` directly. It must be installed once the event loop is
 //! running: AppKit registers its own default handler while launching, and ours
 //! has to replace it. Other platforms have no such event; there both functions

@@ -1,17 +1,16 @@
 //! The scheduling engine: a single-task actor that arms rules, fires them on
 //! time, handles catch-up (coalesced), overlap policy, and job completion.
 //!
-//! Design notes:
 //! - One tokio task owns all scheduling state; jobs run in spawned tasks and
 //!   report back over a channel, so there is a single writer for DB state.
-//! - The loop wakes at least every 30s and re-evaluates, which makes clock
-//!   jumps and sleep/wake "just work" without OS power events.
+//! - The loop wakes at least every 30s and re-evaluates, so clock jumps and
+//!   sleep/wake are handled without OS power events.
 //! - A fire time more than [`LATE_GRACE`] in the past was *missed* (the app
 //!   was off, the machine asleep, or everything paused). A rule that opts into
 //!   catch-up then fires once, right away, and is advanced strictly into the
-//!   future — coalescing any backlog into a single run; any other rule skips
-//!   the missed occurrence. A fire time that is only slightly late (timer
-//!   throttling, a quick restart) is simply due.
+//!   future, which coalesces any backlog into a single run. Any other rule
+//!   skips the missed occurrence. A fire time that is only slightly late
+//!   (timer throttling, a quick restart) is just due.
 
 use crate::envres::BaseEnv;
 use crate::executor::{self, Outcome, StopSignals};
@@ -40,8 +39,8 @@ fn is_late(due: DateTime<Utc>, now: DateTime<Utc>) -> bool {
 
 /// Why an occurrence was skipped, as recorded in its history row.
 const SKIP_BUSY: &str = "the previous run was still going";
-const SKIP_MISSED: &str = "it was missed (Cronch wasn't running or the computer was asleep) and Catch up if missed is off";
-const SKIP_PAUSED: &str = "it came due while everything was paused and Catch up if missed is off";
+const SKIP_MISSED: &str = "it was missed (Cronch wasn't running or the computer was asleep) and Catch up missed runs is off";
+const SKIP_PAUSED: &str = "it came due while everything was paused and Catch up missed runs is off";
 const SKIP_QUEUE_FULL: &str = "a run was already waiting in the queue";
 const SKIP_QUEUED_OFF: &str = "it was waiting in the queue and the rule was switched off";
 const SKIP_QUEUED_PAUSED: &str = "it was waiting in the queue and everything was paused";
@@ -55,7 +54,7 @@ fn record_skip(store: &Store, rule: &Rule, due: DateTime<Utc>, trigger: &str, re
         rule.id,
         due,
         trigger,
-        &format!("cronch: skipped — {reason}"),
+        &format!("cronch: skipped because {reason}"),
     ) {
         log::error!("record_skipped failed: {e}");
     }
@@ -78,7 +77,7 @@ pub enum Ctrl {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Missed {
     /// App start: rules that opt in catch up; a fire time less than
-    /// [`LATE_GRACE`] overdue is simply due now.
+    /// [`LATE_GRACE`] overdue is just due now.
     Startup,
     /// Resume after "Pause all": occurrences during the pause were skipped on
     /// purpose, so only rules that opt in catch up (once).
@@ -150,9 +149,9 @@ struct Engine {
     running: HashMap<Uuid, usize>,
     pending: HashSet<Uuid>,
     /// Rules armed for `now` because a fire time already passed, with that
-    /// time: a run making up for a really missed time is recorded as
-    /// "catch-up", and the schedule then continues from the missed time so an
-    /// interval keeps its phase.
+    /// time: a run making up for a time more than [`LATE_GRACE`] overdue is
+    /// recorded as "catch-up", and the schedule then continues from the missed
+    /// time so an interval keeps its phase.
     catching_up: HashMap<Uuid, DateTime<Utc>>,
     /// Per-run cancel switches, keyed by run id: flipping one kills that run
     /// (used when its rule is deleted).
@@ -184,8 +183,8 @@ impl Engine {
                 self.armed.get(&id).copied()
             }
             Some(_) => None,
-            // For cron, only if the stored time really is an occurrence of the
-            // expression as read now (a time stored by an older engine with
+            // For cron, only if the stored time is an occurrence of the
+            // expression as read now (a time stored by an earlier version under
             // different cron rules is recomputed instead).
             None => rule.next_run.filter(|t| match &rule.schedule {
                 Schedule::Cron { .. } => {
@@ -213,7 +212,7 @@ impl Engine {
             _ => {
                 // A rule still waiting to make up for a missed run (e.g. it was
                 // armed at startup while everything was paused) is judged by the
-                // time it actually missed, not by when it was armed.
+                // time it missed, not by when it was armed.
                 let prior_missed = self.catching_up.remove(&id);
                 let kept = kept.map(|k| prior_missed.unwrap_or(k));
                 let fire_now = |due: DateTime<Utc>| {
@@ -224,8 +223,8 @@ impl Engine {
                             Missed::Reload => false,
                         }
                 };
-                // The fire time that already passed, if the rule is firing now
-                // to make up for it, or else if that time is skipped.
+                // The fire time that already passed: `missed` when the rule fires
+                // now to make up for it, `skipped` when it is dropped instead.
                 let mut missed = None;
                 let mut skipped = None;
                 let next = match &rule.schedule {
@@ -566,7 +565,7 @@ impl Engine {
         }
     }
 
-    /// Apply a control message. Engine shutdown is not a control message — it
+    /// Apply a control message. Engine shutdown is not a control message: it
     /// is delivered via `shutdown_tx` (see `run`), so a full control channel
     /// can never block quitting.
     fn handle_ctrl(&mut self, c: Ctrl) {
@@ -658,8 +657,9 @@ impl Engine {
             if late && !catch_up {
                 self.skip_missed(id, due_at);
             } else {
-                // A run counts as catch-up only if what it makes up for was
-                // really missed; a fire time that is just slightly late is on time.
+                // A run counts as catch-up only if what it makes up for is more
+                // than `LATE_GRACE` overdue; a fire time that is just slightly
+                // late is on time.
                 let made_up = missed.unwrap_or(due_at);
                 let trigger = if is_late(made_up, now) {
                     "catch-up"
@@ -1065,7 +1065,8 @@ mod tests {
                 expr: "0 9 * * 1-5".into(),
             },
         );
-        // Next Sunday 09:00 — what an older engine (Sunday = 1) could store.
+        // Next Sunday 09:00. The earlier engine numbered Sunday as 1, so it
+        // matched `1-5` here and could have stored this time.
         let mut day = Local::now().date_naive().succ_opt().unwrap();
         while day.weekday() != Weekday::Sun {
             day = day.succ_opt().unwrap();

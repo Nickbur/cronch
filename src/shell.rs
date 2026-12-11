@@ -1,7 +1,7 @@
 //! Per-machine shell auto-detection and invocation templates.
 //!
 //! Each detected shell carries an `arg_template` whose `{cmd}` placeholder is
-//! replaced by the rule's command **as a single argument** at execution time.
+//! replaced by the rule's command as a single argument at execution time.
 
 use crate::envres::BaseEnv;
 use std::ffi::OsStr;
@@ -40,7 +40,7 @@ impl ShellCatalog {
     }
 }
 
-/// True if `path` is a regular file we may execute. On Unix this checks the
+/// True if `path` is a regular file this process may execute. On Unix this checks the
 /// executable bit; on Windows the extension (PATHEXT) is what matters, and the
 /// callers pass explicit `.exe` names.
 #[cfg(unix)]
@@ -133,7 +133,7 @@ fn detect_platform(path: Option<&OsStr>) -> Vec<ShellInfo> {
         });
     }
 
-    // Windows PowerShell (5.x)
+    // Windows PowerShell 5.x, the one that ships with the OS.
     if let Some(p) = first_existing(&[&format!(
         "{sysroot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
     )])
@@ -147,7 +147,7 @@ fn detect_platform(path: Option<&OsStr>) -> Vec<ShellInfo> {
         });
     }
 
-    // PowerShell 7+
+    // PowerShell 7+, installed separately and found on PATH.
     if let Some(p) = which(path, "pwsh.exe") {
         out.push(ShellInfo {
             key: "pwsh".into(),
@@ -157,7 +157,6 @@ fn detect_platform(path: Option<&OsStr>) -> Vec<ShellInfo> {
         });
     }
 
-    // Git Bash
     if let Some(p) = find_git_bash(path) {
         out.push(ShellInfo {
             key: "gitbash".into(),
@@ -167,7 +166,6 @@ fn detect_platform(path: Option<&OsStr>) -> Vec<ShellInfo> {
         });
     }
 
-    // WSL
     if let Some(p) = which(path, "wsl.exe") {
         out.push(ShellInfo {
             key: "wsl".into(),
@@ -217,7 +215,7 @@ fn detect_platform(path: Option<&OsStr>) -> Vec<ShellInfo> {
 mod tests {
     use super::*;
 
-    /// Create an empty file (and its folders) at `root/parts…`.
+    /// Create an empty file at `root/<parts>`, creating its folders as needed.
     fn touch(root: &Path, parts: &[&str]) -> PathBuf {
         let path = parts
             .iter()

@@ -249,8 +249,8 @@ fn main() -> Result<()> {
                     traffic_light_position: None,
                 }),
                 // Started at login: stay hidden in the tray. The first run
-                // shows the window so the autostart banner is actually read,
-                // and without a tray the window is the only way in.
+                // shows the window so the autostart banner gets read, and
+                // without a tray the window is the only way in.
                 show: !minimized || show_banner || tray.is_none(),
                 ..Default::default()
             };
