@@ -11,12 +11,37 @@ readme = "README.md"
 keywords = ["scheduler", "cron", "tray", "automation", "tasks"]
 categories = ["gui"]
 
-# macOS .app packaging via `cargo bundle` (see BUILD.md). It points at the
-# brand icon, which no other build step reads.
-[package.metadata.bundle]
-name = "Cronch"
+# Installers, via `cargo packager` (BUILD.md, "Packages and releases"): a
+# per-user NSIS setup on Windows, Cronch.app and a .dmg on macOS. The identifier
+# is also the AppUserModelID of Cronch's notifications and Start menu shortcut.
+# There is no `before-packaging-command`: the binary is built first, as its own
+# step, so packaging never rebuilds a binary that was already signed.
+[package.metadata.packager]
+product-name = "Cronch"
 identifier = "net.burakov.Cronch"
-icon = ["assets/icon.icns"]
+publisher = "burakov"
+copyright = "Copyright (c) 2026 Mykola Burakov"
+category = "Utility"
+out-dir = "target/packages"
+icons = ["assets/icon.png", "assets/icon.ico", "assets/icon.icns"]
+binaries = [{ path = "cronch", main = true }]
+
+# Installs into %LOCALAPPDATA%\Programs\Cronch without asking for
+# administrator rights. The template adds `cronch --quit` before files are
+# replaced and removes Cronch's own registry entries on uninstall. The
+# uninstaller offers to delete the rules and history as well.
+[package.metadata.packager.nsis]
+installer-mode = "currentUser"
+template = "packaging/windows/installer.nsi"
+installer-icon = "assets/icon.ico"
+sidebar-image = "assets/installer-sidebar.bmp"
+appdata-paths = ["$APPDATA/burakov/Cronch"]
+
+# Signed with the Developer ID certificate the release workflow imports
+# (APPLE_CERTIFICATE), then notarized and stapled. A macOS package without it
+# can't be opened by most people, so packaging for macOS requires it.
+[package.metadata.packager.macos]
+signing-identity = "Developer ID Application"
 
 # An exception to a lint states why, like `eslint-disable -- <reason>` in JavaScript:
 # write `#[expect(lint, reason = "...")]`.
@@ -32,6 +57,7 @@ panic = "abort"
 [dependencies]
 anyhow = "1.0.104"
 auto-launch = "0.6.0"
+cargo-packager-updater = "0.2.3"
 chrono = { version = "0.4.45", features = ["serde"] }
 croner = "4.0.1"
 directories = "6.0.0"

@@ -19,11 +19,12 @@ use crate::notify::Notifier;
 use crate::scheduler::EngineHandle;
 use crate::shell::ShellCatalog;
 use crate::storage::{RecentRun, Store};
+use crate::update::Install;
 use chrono::{DateTime, Utc};
 use editor::EditorDraft;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{Entity, FocusHandle};
-use state::{AppearanceMode, InspectorTab, Notice, StatusLine, View};
+use state::{AppearanceMode, InspectorTab, Notice, StatusLine, UpdateStatus, View};
 use std::path::PathBuf;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -87,6 +88,12 @@ pub struct Workbench {
     pub(crate) notifications: bool,
     /// When the previous session crashed, until the notice is dismissed.
     pub(crate) crash: Option<DateTime<Utc>>,
+    /// The Settings switch for the daily update check, how this copy was
+    /// installed, what the daily check found and where Check now stands.
+    pub(crate) update_auto: bool,
+    pub(crate) install: Install,
+    pub(crate) update_found: Option<String>,
+    pub(crate) update_status: UpdateStatus,
 
     /// Content fingerprints, so a list is only redrawn when it really changed.
     pub(crate) rules_sig: u64,

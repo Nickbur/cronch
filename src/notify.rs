@@ -133,12 +133,22 @@ pub fn register(data_dir: &Path) {
     }
 }
 
+/// What a click on a notification opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opens {
+    /// The window as it was: Cronch's own notices.
+    Window,
+    /// That rule's Runs tab.
+    Rule(Uuid),
+    /// Settings, where an update is installed.
+    Settings,
+}
+
 /// Where notifications go. Tests record them instead of showing them.
 #[derive(Clone)]
 enum Sink {
-    /// A click on a notification is sent with the rule it is about (`None`:
-    /// Cronch itself), for the window to open.
-    System(Sender<Option<Uuid>>),
+    /// A click on a notification is sent with what it opens, for the window.
+    System(Sender<Opens>),
     #[cfg(test)]
     Recorder(std::sync::Arc<std::sync::Mutex<Vec<Message>>>),
 }
@@ -149,7 +159,7 @@ pub struct Notifier {
 }
 
 impl Notifier {
-    pub fn new(clicks: Sender<Option<Uuid>>) -> Self {
+    pub fn new(clicks: Sender<Opens>) -> Self {
         Notifier {
             sink: Sink::System(clicks),
         }
@@ -166,14 +176,14 @@ impl Notifier {
 
     /// Show `message` without blocking the caller: the first toast of a
     /// session can take a moment, and the engine must keep its timing.
-    pub fn show(&self, message: &Message, rule: Option<Uuid>) {
+    pub fn show(&self, message: &Message, opens: Opens) {
         log::info!("notification: {}", message.title);
         match &self.sink {
             Sink::System(clicks) => {
                 let message = message.clone();
                 let clicks = clicks.clone();
                 std::thread::spawn(move || {
-                    if let Err(e) = platform::show(&message, rule, clicks) {
+                    if let Err(e) = platform::show(&message, opens, clicks) {
                         log::warn!("cannot show a notification: {e}");
                     }
                 });
@@ -188,12 +198,11 @@ impl Notifier {
 /// name and an icon on its toasts by registering that id under HKCU.
 #[cfg(windows)]
 mod platform {
-    use super::Message;
+    use super::{Message, Opens};
     use crate::config;
     use std::path::Path;
     use std::sync::mpsc::Sender;
     use tauri_winrt_notification::Toast;
-    use uuid::Uuid;
     use winreg::RegKey;
     use winreg::enums::HKEY_CURRENT_USER;
 
@@ -213,16 +222,12 @@ mod platform {
             .map_err(|e| e.to_string())
     }
 
-    pub fn show(
-        message: &Message,
-        rule: Option<Uuid>,
-        clicks: Sender<Option<Uuid>>,
-    ) -> Result<(), String> {
+    pub fn show(message: &Message, opens: Opens, clicks: Sender<Opens>) -> Result<(), String> {
         Toast::new(config::NOTIFICATION_APP_ID)
             .title(&message.title)
             .text1(&message.body)
             .on_activated(move |_| {
-                let _ = clicks.send(rule);
+                let _ = clicks.send(opens);
                 Ok(())
             })
             .show()
@@ -234,22 +239,17 @@ mod platform {
 /// name and the icon. A click activates Cronch, which shows its window.
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::Message;
+    use super::{Message, Opens};
     use crate::config;
     use std::path::Path;
     use std::sync::mpsc::Sender;
-    use uuid::Uuid;
 
     pub fn register(_data_dir: &Path) -> Result<(), String> {
         mac_notification_sys::set_application(config::NOTIFICATION_APP_ID)
             .map_err(|e| e.to_string())
     }
 
-    pub fn show(
-        message: &Message,
-        _rule: Option<Uuid>,
-        _clicks: Sender<Option<Uuid>>,
-    ) -> Result<(), String> {
+    pub fn show(message: &Message, _opens: Opens, _clicks: Sender<Opens>) -> Result<(), String> {
         mac_notification_sys::send_notification(&message.title, None, &message.body, None)
             .map(|_| ())
             .map_err(|e| e.to_string())
@@ -260,20 +260,15 @@ mod platform {
 /// log line.
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
-    use super::Message;
+    use super::{Message, Opens};
     use std::path::Path;
     use std::sync::mpsc::Sender;
-    use uuid::Uuid;
 
     pub fn register(_data_dir: &Path) -> Result<(), String> {
         Ok(())
     }
 
-    pub fn show(
-        _message: &Message,
-        _rule: Option<Uuid>,
-        _clicks: Sender<Option<Uuid>>,
-    ) -> Result<(), String> {
+    pub fn show(_message: &Message, _opens: Opens, _clicks: Sender<Opens>) -> Result<(), String> {
         Err("this system has no notification support in Cronch".into())
     }
 }
@@ -475,7 +470,7 @@ mod tests {
     fn the_recorder_keeps_what_was_shown() {
         let (notifier, shown) = Notifier::recording();
         let m = crash_message("2026-12-11 03:12");
-        notifier.show(&m, None);
+        notifier.show(&m, Opens::Window);
         assert_eq!(*shown.lock().unwrap(), vec![m]);
     }
 }

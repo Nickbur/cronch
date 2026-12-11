@@ -3,12 +3,13 @@
 use super::Workbench;
 use super::format::counted;
 use super::platform;
-use super::state::{AppearanceMode, InspectorTab, Notice, View};
+use super::state::{AppearanceMode, InspectorTab, Notice, UpdateStatus, View};
 use super::theme::{self, RADIUS_CONTROL};
 use crate::notify::{self, Notifier};
 use crate::scheduler::EngineHandle;
 use crate::shell::ShellCatalog;
 use crate::storage::Store;
+use crate::update;
 use chrono::{DateTime, Utc};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
@@ -135,6 +136,7 @@ impl Workbench {
         });
 
         let notifications = notify::enabled(&store);
+        let update_auto = update::auto_check_enabled(&store);
         let mut this = Self {
             store,
             engine,
@@ -179,6 +181,10 @@ impl Workbench {
             notifications,
             notifier,
             crash,
+            update_auto,
+            install: update::install_kind(),
+            update_found: None,
+            update_status: UpdateStatus::Idle,
         };
         this.paused = this.engine.is_paused();
 

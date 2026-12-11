@@ -77,6 +77,12 @@ pub fn show_request_path(data_dir: &Path) -> PathBuf {
     data_dir.join("show-window.request")
 }
 
+/// Flag file `cronch --quit` creates to ask the running instance to quit, so
+/// an installer or uninstaller can replace or remove the executable.
+pub fn quit_request_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("quit.request")
+}
+
 /// Left by the panic hook just before a crash ends the process; the next start
 /// reads it to tell the user Cronch stopped and when.
 pub fn crash_marker_path(data_dir: &Path) -> PathBuf {

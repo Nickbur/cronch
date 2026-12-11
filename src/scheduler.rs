@@ -547,7 +547,7 @@ impl Engine {
                 None
             });
         if let Some(message) = notify::run_message(rule, failed_before, status, outcome) {
-            self.notifier.show(&message, Some(rule_id));
+            self.notifier.show(&message, notify::Opens::Rule(rule_id));
         }
     }
 
