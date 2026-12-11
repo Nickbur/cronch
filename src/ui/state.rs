@@ -1,7 +1,7 @@
 //! Pure UI state: which view is open, how rules are filtered, and the
 //! appearance preference. Nothing here touches GPUI, so it is unit-tested.
 
-use crate::model::{LastStatus, Rule, RunRecord, ShellKind};
+use crate::model::{Rule, RunRecord, ShellKind};
 use crate::shell::ShellCatalog;
 use crate::storage::RecentRun;
 use crate::ui::format::status_word;
@@ -120,15 +120,13 @@ pub fn shell_missing(rule: &Rule, catalog: &ShellCatalog) -> bool {
     matches!(&rule.shell, ShellKind::Detected { key } if catalog.get(key).is_none())
 }
 
-/// The short status word shown next to a rule.
+/// The short status word shown next to a rule: `Paused` for a rule switched
+/// off, otherwise how its last run went.
 pub fn rule_status_word(rule: &Rule) -> &'static str {
-    if !rule.enabled {
-        "paused"
+    if rule.enabled {
+        status_word(rule.last_status)
     } else {
-        match rule.last_status {
-            LastStatus::Never => "never",
-            status => status_word(status),
-        }
+        "Paused"
     }
 }
 
@@ -194,6 +192,30 @@ pub fn history_sig(history: &[RecentRun]) -> u64 {
     h.finish()
 }
 
+/// The result line at the top of Settings: what the last action did, or why it
+/// failed. A failure is drawn in the danger colour so it does not read as done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusLine {
+    pub text: String,
+    pub error: bool,
+}
+
+impl StatusLine {
+    pub fn info(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            error: false,
+        }
+    }
+
+    pub fn error(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            error: true,
+        }
+    }
+}
+
 /// A transient message shown in the corner of the window.
 #[derive(Clone, Debug)]
 pub struct Notice {
@@ -217,7 +239,15 @@ impl Notice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Schedule;
+    use crate::model::{LastStatus, Schedule};
+
+    #[test]
+    fn status_lines_keep_failures_apart() {
+        assert!(!StatusLine::info("Exported 2 rules.").error);
+        let failed = StatusLine::error("Couldn't export: access denied.");
+        assert!(failed.error);
+        assert_eq!(failed.text, "Couldn't export: access denied.");
+    }
     use crate::shell::ShellInfo;
     use chrono::Utc;
 
@@ -318,9 +348,9 @@ mod tests {
     fn disabled_rules_read_as_paused() {
         let mut rules = sample_rules();
         rules[0].enabled = false;
-        assert_eq!(rule_status_word(&rules[0]), "paused");
+        assert_eq!(rule_status_word(&rules[0]), "Paused");
         assert_eq!(rule_status_word(&rules[1]), "Failed");
-        assert_eq!(rule_status_word(&rules[2]), "never");
+        assert_eq!(rule_status_word(&rules[2]), "Not run yet");
     }
 
     #[test]

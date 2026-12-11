@@ -15,20 +15,16 @@ pub enum Tone {
     Danger,
 }
 
-/// `2026-12-08 09:30` in local time, or an em dash when unset.
-pub fn fmt_datetime(dt: Option<DateTime<Utc>>) -> String {
-    match dt {
-        Some(d) => d.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string(),
-        None => "—".into(),
-    }
+/// `2026-12-08 09:30` in local time.
+pub fn fmt_datetime(dt: DateTime<Utc>) -> String {
+    dt.with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
 }
 
-/// `12-08 09:30` in local time, or an em dash when unset.
-pub fn fmt_short(dt: Option<DateTime<Utc>>) -> String {
-    match dt {
-        Some(d) => d.with_timezone(&Local).format("%m-%d %H:%M").to_string(),
-        None => "—".into(),
-    }
+/// `12-08 09:30` in local time.
+pub fn fmt_short(dt: DateTime<Utc>) -> String {
+    dt.with_timezone(&Local).format("%m-%d %H:%M").to_string()
 }
 
 /// `12-08 09:30:42` in local time.
@@ -82,7 +78,7 @@ pub fn status_tone(status: LastStatus) -> Tone {
 /// together, and a chip is not an identifier.
 pub fn status_word(status: LastStatus) -> &'static str {
     match status {
-        LastStatus::Never => "Never",
+        LastStatus::Never => "Not run yet",
         LastStatus::Running => "Running",
         LastStatus::Success => "Success",
         LastStatus::Failed => "Failed",
@@ -93,10 +89,11 @@ pub fn status_word(status: LastStatus) -> &'static str {
     }
 }
 
-/// `in 2h 05m`, `due now`, or an em dash. Negative gaps read as `due now`.
+/// `in 2h 05m`, `due now`, or `Not scheduled` when nothing is armed (a
+/// one-time rule that already ran or expired). Negative gaps read as `due now`.
 pub fn fmt_until(next: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
     let Some(next) = next else {
-        return "—".into();
+        return "Not scheduled".into();
     };
     let secs = (next - now).num_seconds();
     if secs <= 0 {
@@ -112,6 +109,22 @@ pub fn fmt_until(next: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
         return format!("in {}h {:02}m", secs / 3600, secs % 3600 / 60);
     }
     format!("in {}d {}h", secs / 86_400, secs % 86_400 / 3600)
+}
+
+/// `n` with the noun that fits it: "1 rule", "3 rules", "0 rules".
+pub fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// A keyboard shortcut the way the platform spells it: Cmd on macOS, Ctrl on
+/// Windows. The key bindings themselves are registered in `app.rs`.
+pub fn shortcut(key: &str) -> String {
+    let modifier = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    format!("{modifier}+{key}")
 }
 
 /// Parse the editor's `KEY=VALUE` block. Blank lines and lines without `=`
@@ -156,7 +169,7 @@ pub fn display_output(text: &str) -> std::borrow::Cow<'_, str> {
     }
     let end = text.floor_char_boundary(OUTPUT_DISPLAY_CAP);
     std::borrow::Cow::Owned(format!(
-        "{}\n: [display truncated at {} KB; Copy keeps the whole output]",
+        "{}\n[display truncated at {} KB; Copy keeps the whole output]",
         &text[..end],
         OUTPUT_DISPLAY_CAP / 1024
     ))
@@ -290,7 +303,7 @@ mod tests {
     #[test]
     fn until_is_compact_and_never_negative() {
         let now = Utc.with_ymd_and_hms(2026, 12, 8, 12, 0, 0).unwrap();
-        assert_eq!(fmt_until(None, now), "—");
+        assert_eq!(fmt_until(None, now), "Not scheduled");
         assert_eq!(fmt_until(Some(now - Duration::seconds(1)), now), "due now");
         assert_eq!(fmt_until(Some(now + Duration::seconds(30)), now), "in 30s");
         assert_eq!(fmt_until(Some(now + Duration::minutes(5)), now), "in 5m");
@@ -307,6 +320,34 @@ mod tests {
         assert_eq!(status_word(LastStatus::TimedOut), "Timed out");
         assert_eq!(status_word(LastStatus::Cancelled), "Cancelled");
         assert_eq!(status_word(LastStatus::Running), "Running");
+        assert_eq!(status_word(LastStatus::Never), "Not run yet");
+    }
+
+    #[test]
+    fn counts_pick_the_singular_only_for_one() {
+        assert_eq!(counted(1, "rule", "rules"), "1 rule");
+        assert_eq!(counted(0, "rule", "rules"), "0 rules");
+        assert_eq!(counted(12, "day", "days"), "12 days");
+    }
+
+    #[test]
+    fn shortcuts_use_the_platform_modifier() {
+        let expected = if cfg!(target_os = "macos") {
+            "Cmd+N"
+        } else {
+            "Ctrl+N"
+        };
+        assert_eq!(shortcut("N"), expected);
+    }
+
+    #[test]
+    fn dates_are_local_and_compact() {
+        let at = Utc.with_ymd_and_hms(2026, 12, 8, 9, 30, 42).unwrap();
+        let local = at.with_timezone(&Local);
+        assert_eq!(fmt_datetime(at), local.format("%Y-%m-%d %H:%M").to_string());
+        assert_eq!(fmt_short(at), local.format("%m-%d %H:%M").to_string());
+        assert_eq!(fmt_stamp(at), local.format("%m-%d %H:%M:%S").to_string());
+        assert_eq!(fmt_short(at).len(), "12-08 09:30".len());
     }
 
     #[test]
@@ -318,6 +359,10 @@ mod tests {
         let shown = display_output(&long);
         assert!(shown.contains("display truncated"));
         assert!(shown.ends_with("Copy keeps the whole output]"));
+        assert!(
+            shown.contains("\n[display truncated at 64 KB;"),
+            "the marker starts its own line"
+        );
         assert!(
             !shown.contains('é'),
             "the clip must land on a character boundary, not split one"

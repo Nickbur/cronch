@@ -18,7 +18,7 @@ pub struct Tray {
 
 impl Tray {
     pub fn build() -> Result<Tray> {
-        let add = MenuItem::new("Add rule…", true, None);
+        let add = MenuItem::new("Add rule...", true, None);
         let open = MenuItem::new("Open Cronch", true, None);
         let toggle = MenuItem::new("Pause all", true, None);
         let quit = MenuItem::new("Quit", true, None);

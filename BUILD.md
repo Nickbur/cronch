@@ -1,97 +1,110 @@
 # Building Cronch from source
 
-This is a step-by-step guide to compiling Cronch yourself. Cronch is written in
-pure Rust, so the process is the same shape on both platforms: install the Rust
-toolchain + a system linker, get the source, and run one `cargo` command.
+Cronch is pure Rust, so building it is the same on Windows and macOS: install
+the Rust toolchain and a system linker, get the source, run one `cargo`
+command. The result is a single executable, `cronch.exe` on Windows and
+`cronch` on macOS, that runs the tray app.
 
-**You'll get:** a single executable — `cronch.exe` on Windows, `cronch` on
-macOS — that runs the tray app.
+Nothing needs configuring. SQLite is compiled in, so there is no database to
+install, and the app keeps its data per user: the database `cronch.db` and, in
+release builds, the log `cronch.log` (`%APPDATA%\burakov\Cronch\data` on
+Windows, `~/Library/Application Support/net.burakov.Cronch` on macOS). The log
+rotates at 1 MB and the previous file is kept as `cronch.log.1`.
 
-There is nothing to configure. SQLite is compiled in (no database to install),
-and the app stores its data per-user — the database `cronch.db` and, for release
-builds, its log `cronch.log` (`%APPDATA%\burakov\Cronch\data` on Windows,
-`~/Library/Application Support/net.burakov.Cronch` on macOS).
+Debug builds (`cargo run`, `npm run serve`) run as a separate app, Cronch-Dev.
+It has its own data folder (`%APPDATA%\burakov\Cronch-Dev\data` on Windows,
+`~/Library/Application Support/net.burakov.Cronch-Dev` on macOS), its own
+single-instance lock and logs printed to the terminal, and launch at login is
+never turned on automatically. A debug build can therefore run next to an
+installed Cronch without touching its rules or login item.
 
-**Debug builds** (`cargo run`, `npm run serve`) run as a separate app,
-*Cronch-Dev*: their own data folder (`…\burakov\Cronch-Dev\data`,
-`…/net.burakov.Cronch-Dev`), their own single-instance lock, logs printed to the
-terminal, and launch at login is never turned on automatically. So a debug build
-can run next to an installed Cronch without touching its rules or login item.
-
-> The first build compiles the whole dependency tree (GPUI, Tokio, …)
-> and takes a few minutes. Every build after that is fast.
+The first build compiles the whole dependency tree (GPUI, Tokio and the rest),
+so it is slow. Later builds only recompile what changed.
 
 ---
 
 ## Get the source (both platforms)
 
-If you have the repository URL:
+Clone the repository:
 
 ```bash
 git clone https://github.com/Nickbur/cronch.git
 cd cronch
 ```
 
-Or download the source archive and unzip it, then `cd` into the folder that
+Or download the source archive, unzip it, and `cd` into the folder that
 contains `Cargo.toml`.
 
 ---
 
 ## Development commands (optional)
 
-A `package.json` lists the everyday commands. It is a command list only — the
-project itself is pure Rust:
+`package.json` lists the everyday commands. It is only a command list; the
+project itself is pure Rust, and plain `cargo` commands build it without
+Node.js. The npm commands need Node.js 24.16 or newer (`engines` in
+`package.json`, enforced by `.npmrc`) and a one-time `npm install`, which
+installs Prettier, Vitest and Husky:
 
 ```bash
-npm run serve           # build and run the app (cargo run)
-npm run fix              # auto-format + auto-fix lints (cargo fmt, cargo clippy --fix)
-npm run build            # full check: clippy -D warnings + release tests + release build
+npm install              # once per clone; also activates the Git hooks
+npm run serve            # build and run the app (cargo run)
+npm run fix              # Prettier, cargo fmt, cargo clippy --fix
+npm run build            # the full check, listed below
 npm run re-install-deps  # clean rebuild (cargo clean && cargo build)
 ```
 
-The repo ships Git hooks (`.husky/`) that reject accidental files and enforce
-Conventional Commit messages. `npm install` (Node 24.16+) wires them once per clone:
+`npm run build` runs these steps in order and stops at the first failure:
 
-```bash
-npm install   # installs husky; its prepare step activates the hooks
-```
+1. `prettier --check .`
+2. `node scripts/unslop-check.mjs`, the copy check
+3. `cargo fmt --all --check`
+4. `cargo clippy --all-targets -- -D warnings`
+5. `vitest run`, the tests of the copy check
+6. `cargo test --release`
+7. `cargo build --release`
+
+The copy check fails the build on characters people don't type on a keyboard
+(em dashes, curly quotes, emoji) in the source, `README.md`, `BUILD.md` and
+`Cargo.toml`, and on marker words in the text users read. Fix the lines it
+reports.
+
+The Git hooks in `.husky/` reject accidental files, run `rustfmt` and Prettier
+on staged files, and enforce Conventional Commit messages. `npm install`
+activates them, because the `prepare` script runs Husky.
 
 ---
 
-## Part 1 — Windows
+## Windows
 
 ### 1. Install the C++ build tools (the linker)
 
 Rust on Windows uses the MSVC toolchain, which needs Microsoft's linker and the
-Windows SDK. Install the **Visual Studio 2022 Build Tools** with the
-**"Desktop development with C++"** workload:
+Windows SDK. Install the Visual Studio 2022 Build Tools with the "Desktop
+development with C++" workload. Download them from
+<https://visualstudio.microsoft.com/downloads/> (under "Tools for Visual
+Studio", "Build Tools for Visual Studio 2022"), or install from a terminal:
 
-- Download from <https://visualstudio.microsoft.com/downloads/> → "Tools for
-    Visual Studio" → **Build Tools for Visual Studio 2022**, or install from a
-    terminal:
+```powershell
+winget install --id Microsoft.VisualStudio.2022.BuildTools -e
+```
 
-    ```powershell
-    winget install --id Microsoft.VisualStudio.2022.BuildTools -e
-    ```
-
-    In the installer, tick **Desktop development with C++** and install. (This
-    provides `link.exe`, the MSVC compiler, and the Windows SDK.)
-
-If you already have Visual Studio 2022 with the C++ workload, you can skip this.
+In the installer, tick "Desktop development with C++" and install. That
+provides `link.exe`, the MSVC compiler and the Windows SDK. If Visual Studio
+2022 with the C++ workload is already installed, skip this step.
 
 ### 2. Install Rust
 
-Download and run **rustup** from <https://rustup.rs> (`rustup-init.exe`), or:
+Run rustup (`rustup-init.exe`) from <https://rustup.rs>, or:
 
 ```powershell
 winget install --id Rustlang.Rustup -e
 ```
 
-Accept the defaults (the `stable-msvc` toolchain). Cronch uses the Rust **2024
-edition** and the GPUI Kit 0.13 UI stack, so you need **Rust 1.100 or newer** —
-rustup installs the latest stable, which is fine.
+Accept the defaults (the `stable-msvc` toolchain). Cronch uses the Rust 2024
+edition and the GPUI Kit 0.13 UI stack, so it needs Rust 1.100 or newer.
+rustup installs the latest stable, which is enough.
 
-Close and reopen your terminal, then verify:
+Close and reopen your terminal, then check the install:
 
 ```powershell
 rustc --version
@@ -100,14 +113,14 @@ cargo --version
 
 ### 3. Build
 
-From the project folder (the one with `Cargo.toml`):
+From the project folder (the one with `Cargo.toml`), build the optimized
+release version:
 
 ```powershell
-# Optimized release build (recommended)
 cargo build --release
 ```
 
-Or, to build and run in one step while trying it out:
+To build and run in one step while trying it out:
 
 ```powershell
 cargo run --release
@@ -128,52 +141,50 @@ Double-click it in File Explorer, or run it from the terminal:
 ```
 
 A window opens and the Cronch icon (a green loop arrow) appears in the system
-tray (bottom-right, near the clock — you may need to click the "^" to show
-hidden icons). Closing the window hides Cronch to the tray; quit it from the
-tray menu. Starting it again while it runs just brings the window back.
+tray, bottom right near the clock. You may need to click the ^ arrow to see
+hidden icons. Closing the window hides Cronch to the tray, and you quit it from
+the tray menu. Starting it again while it runs brings the window back.
 
 ### Windows notes
 
-- **SmartScreen / antivirus:** an unsigned app that runs commands on a schedule
-    and starts at login looks, to Windows, a lot like malware. SmartScreen may
-    show "Windows protected your PC" — click **More info → Run anyway**. Since you
-    built it yourself from source, it is safe. To avoid this on a machine you
-    distribute to, sign the binary with a code-signing certificate.
-- **Launch at login:** on first run Cronch enables itself to start at login
-    (a registry entry under `HKCU\...\Run`). You can turn this off in **Settings**
-    inside the app.
-- **Debug build:** `cargo build` (without `--release`) is faster to compile,
-    produces `target\debug\cronch.exe`, and prints logs to the console — handy if
-    something misbehaves. It runs as *Cronch-Dev* (see above). A release build
-    has no console; its log is `%APPDATA%\burakov\Cronch\data\cronch.log`.
+- An unsigned app that runs commands on a schedule and starts at login looks a
+    lot like malware to Windows. SmartScreen may show "Windows protected your
+    PC": click "More info", then "Run anyway". To avoid the warning on machines
+    you distribute to, sign the binary with a code-signing certificate.
+- On first run, a release build turns on launch at login (a registry entry
+    under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`). Turn it off in
+    Settings inside the app. A debug build does not turn it on by itself.
+- `cargo build` without `--release` compiles faster, produces
+    `target\debug\cronch.exe` and prints logs to the console, which helps when
+    something misbehaves. It runs as Cronch-Dev (see above). A release build has
+    no console; its log is `%APPDATA%\burakov\Cronch\data\cronch.log`.
 
 ---
 
-## Part 2 — macOS
+## macOS
 
 The same steps, with Apple's toolchain instead of MSVC.
 
 ### 1. Install the Xcode Command Line Tools (the linker)
 
-This gives you `clang` and the system linker Rust needs:
+They provide `clang` and the system linker Rust needs:
 
 ```bash
 xcode-select --install
 ```
 
-Click through the prompt. (You do **not** need the full Xcode app — just the
-Command Line Tools.)
+Click through the prompt. The full Xcode app is not needed.
 
 ### 2. Install Rust
 
-Install **rustup** from <https://rustup.rs>:
+Install rustup from <https://rustup.rs>:
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
-Choose the default installation. Then load it into your current shell and
-verify:
+Choose the default installation, then load it into the current shell and check
+the install:
 
 ```bash
 source "$HOME/.cargo/env"
@@ -181,9 +192,8 @@ rustc --version
 cargo --version
 ```
 
-(As on Windows, you need Rust 1.100+ for the 2024 edition and the GPUI Kit
-stack; the latest stable is fine. Cronch builds on both Apple Silicon and
-Intel Macs.)
+As on Windows, Rust 1.100 or newer is required (2024 edition, GPUI Kit
+stack). The latest stable works.
 
 ### 3. Build
 
@@ -213,62 +223,63 @@ Run it from the terminal:
 ./target/release/cronch
 ```
 
-The window opens and the Cronch icon (a green loop arrow) appears in the
-**menu bar** (top-right). Closing the window hides Cronch to the menu bar; quit
-it from the menu. Running the binary again — or clicking its Dock icon — while
-it runs just brings the window back.
+The window opens and the Cronch icon (a green loop arrow) appears in the menu
+bar at the top right. Closing the window hides Cronch, and you quit it from the
+menu bar icon. Running the binary again, or clicking its Dock icon, while it
+runs brings the window back.
 
 ### macOS notes
 
-- **Gatekeeper:** a binary you build and run locally from the terminal is **not**
-    quarantined, so Gatekeeper does not block it. (Quarantine only applies to
-    apps *downloaded* from the internet — those show "cannot be opened because the
-    developer cannot be verified", which you'd clear with **right-click → Open**,
-    or `xattr -dr com.apple.quarantine <path>`.) To ship to other Macs without
-    friction you'd sign and notarize the app.
-- **Launch at login:** on first run Cronch installs a **LaunchAgent** so it
-    starts at login. Turn it off in **Settings** inside the app.
-- **Log:** a release build writes its log to
+- A binary you build and run locally from the terminal is not quarantined, so
+    Gatekeeper does not block it. Quarantine applies to apps downloaded from the
+    internet, which show "cannot be opened because the developer cannot be
+    verified". Clear that with right-click, then "Open", or with
+    `xattr -dr com.apple.quarantine <path>`. To ship to other Macs without
+    friction, sign and notarize the app.
+- On first run, a release build installs a LaunchAgent so Cronch starts at
+    login. Turn it off in Settings inside the app. A debug build does not turn
+    it on by itself.
+- A release build writes its log to
     `~/Library/Application Support/net.burakov.Cronch/cronch.log`.
-- **A plain binary, not a `.app`:** `cargo build` produces a Unix executable,
-    not a double-clickable `.app` bundle. That's all you need to run it. To make a
-    proper `.app`/`.dmg`, see "Distributable packages" below.
+- `cargo build` produces a Unix executable, not a double-clickable `.app`
+    bundle. That is enough to run Cronch. For a `.app` or `.dmg`, see
+    "Distributable packages" below.
 
 ---
 
-## Optional: run the tests
+## Run the tests (optional)
 
-To confirm everything works after building:
+To check the build:
 
 ```bash
 cargo test
 ```
 
-All tests should pass (this includes an end-to-end check that actually runs a
-scheduled command and records the result).
+All tests should pass. They include an end-to-end test that runs a scheduled
+command and records the result.
 
-## Optional: distributable packages
+## Distributable packages (optional)
 
 `cargo build --release` gives you a runnable binary, which is enough to use
-Cronch. To produce installers/bundles for other people —
-a Windows `.exe`/`.msi` or a macOS `.app`/`.dmg` — use a packaging tool such as
+Cronch. For installers or bundles for other people (a Windows `.exe` or `.msi`,
+a macOS `.app` or `.dmg`), use a packaging tool such as
 [`cargo-bundle`](https://crates.io/crates/cargo-bundle) or
-[`cargo-dist`](https://crates.io/crates/cargo-dist). Cronch already declares its
-bundle metadata in `Cargo.toml` (`[package.metadata.bundle]`: name, bundle id,
-`assets/icon.icns`), so on macOS `cargo bundle --release` works out of the box.
-Windows packaging is beyond this build guide.
+[`cargo-dist`](https://crates.io/crates/cargo-dist). `Cargo.toml` already
+declares bundle metadata in `[package.metadata.bundle]` (name, bundle id,
+`assets/icon.icns`), which `cargo bundle` reads. Windows packaging is outside
+this guide.
 
 ---
 
 ## Troubleshooting
 
-- **Windows: `error: linker 'link.exe' not found`** — the C++ build tools aren't
-    installed (or not the C++ workload). Redo Part 1, Step 1, making sure
-    **Desktop development with C++** is selected.
-- **Windows: linker errors when building from Git Bash / MSYS** — Git Bash ships
-    its own `/usr/bin/link.exe` that can shadow MSVC's linker. Build from
-    **PowerShell** or the **Developer Command Prompt** instead.
-- **macOS: `xcrun: error: invalid active developer path`** — the Command Line
-    Tools aren't installed. Run `xcode-select --install`.
-- **The first build seems stuck** — it isn't; compiling the GUI stack the first
-    time takes a few minutes. Subsequent builds are incremental and quick.
+- On Windows, `error: linker 'link.exe' not found` means the C++ build tools
+    are missing, or the C++ workload was not selected. Redo the Windows section,
+    step 1, and make sure "Desktop development with C++" is ticked.
+- On Windows, linker errors from Git Bash or MSYS usually come from Git Bash's
+    own `/usr/bin/link.exe`, which can shadow MSVC's linker. Build from
+    PowerShell or the Developer Command Prompt instead.
+- On macOS, `xcrun: error: invalid active developer path` means the Command
+    Line Tools are not installed. Run `xcode-select --install`.
+- A first build that looks stuck is not. Compiling the GUI stack from scratch is
+    slow, and later builds are incremental.

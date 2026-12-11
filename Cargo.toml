@@ -2,21 +2,26 @@
 name = "cronch"
 version = "1.0.0"
 edition = "2024"
-description = "A cross-platform (Windows & macOS) system-tray task scheduler."
+description = "A system-tray task scheduler for Windows and macOS: commands on an interval, a cron expression or once, with a history of every run."
 authors = ["burakov"]
-homepage = "https://github.com/Nickbur/cronch"
+homepage = "https://burakov.net/projects/cronch/"
 repository = "https://github.com/Nickbur/cronch"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 keywords = ["scheduler", "cron", "tray", "automation", "tasks"]
 categories = ["gui"]
 
-# macOS .app packaging via `cargo bundle` (see BUILD.md). Points at the bundled
-# brand icon so the asset is actually used rather than sitting dead in the repo.
+# macOS .app packaging via `cargo bundle` (see BUILD.md). It points at the
+# brand icon, which no other build step reads.
 [package.metadata.bundle]
 name = "Cronch"
 identifier = "net.burakov.Cronch"
 icon = ["assets/icon.icns"]
+
+# An exception to a lint states why, like `eslint-disable -- <reason>` in JavaScript:
+# write `#[expect(lint, reason = "...")]`.
+[lints.clippy]
+allow_attributes_without_reason = "deny"
 
 [profile.release]
 opt-level = "z"

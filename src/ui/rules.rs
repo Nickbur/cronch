@@ -4,12 +4,13 @@
 use super::Workbench;
 use super::editor::{self, IntervalUnit, ScheduleMode, ShellChoice};
 use super::format::{
-    fmt_datetime, fmt_duration, fmt_short, fmt_stamp, fmt_until, run_status, status_word,
+    fmt_datetime, fmt_duration, fmt_short, fmt_stamp, fmt_until, run_status, shortcut, status_word,
 };
 use super::state::{InspectorTab, Notice, View, filter_rules, rule_status_word, shell_missing};
+use super::theme::{RADIUS_CONTROL, tabular_numbers};
 use super::widgets::{
-    divider, empty, field, field_hint, segment, setting_row, status_chip, status_color, status_dot,
-    tab,
+    code_input, divider, empty, field, field_hint, segment, setting_row, status_color, status_dot,
+    status_label, tab,
 };
 use crate::model::{LastStatus, OverlapPolicy, Rule, ShellKind};
 use chrono::Utc;
@@ -71,6 +72,19 @@ impl Workbench {
         self.rules.iter().find(|r| r.id == id)
     }
 
+    /// The shell a rule runs in, by the name the editor shows for it.
+    fn shell_label(&self, shell: &ShellKind) -> String {
+        match shell {
+            ShellKind::Detected { key } => self
+                .catalog
+                .get(key)
+                .map(|info| info.label.clone())
+                .unwrap_or_else(|| format!("{key} (not found on this machine)")),
+            ShellKind::Custom { .. } => "Custom shell".into(),
+            ShellKind::Direct => "Direct (no shell)".into(),
+        }
+    }
+
     pub(crate) fn rules_view(&self, cx: &mut Context<Self>, theme: &Theme) -> AnyElement {
         div()
             .h_full()
@@ -130,7 +144,7 @@ impl Workbench {
                         .icon(IconName::Plus)
                         .ghost()
                         .compact()
-                        .tooltip("New rule (Ctrl+N)")
+                        .tooltip(format!("New rule ({})", shortcut("N")))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.start_new_rule(window, cx);
                         })),
@@ -156,21 +170,22 @@ impl Workbench {
                     .py_3()
                     .v_flex()
                     .gap_1()
-                    .bg(theme.primary.opacity(0.08))
+                    .bg(theme.background)
                     .border_y_1()
-                    .border_color(theme.primary.opacity(0.22))
+                    .border_color(theme.border)
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.primary)
-                            .child("Starting with your computer"),
+                            .child("Cronch now starts at login"),
                     )
                     .child(
                         div()
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
-                            .child("Cronch runs at login so your schedules keep firing."),
+                            .child(
+                                "Rules run only while Cronch is running. Turn this off in Settings.",
+                            ),
                     )
                     .child(
                         div()
@@ -303,7 +318,7 @@ impl Workbench {
         let next = if rule.enabled {
             fmt_until(rule.next_run, Utc::now())
         } else {
-            "—".to_string()
+            String::new()
         };
         let id = rule.id;
         let border = theme.border.opacity(0.7);
@@ -338,7 +353,6 @@ impl Workbench {
                     )
                     .child(
                         div()
-                            .font_family(theme.mono_font_family.clone())
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
                             .truncate()
@@ -361,6 +375,7 @@ impl Workbench {
                         div()
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
+                            .font_features(tabular_numbers())
                             .child(next),
                     ),
             )
@@ -430,14 +445,12 @@ impl Workbench {
                         )
                         .child(
                             div()
+                                .h_flex()
+                                .gap_3()
                                 .text_size(px(11.))
                                 .text_color(theme.muted_foreground)
-                                .truncate()
-                                .child(format!(
-                                    "{} · {}",
-                                    rule.schedule.describe(),
-                                    rule.shell.summary()
-                                )),
+                                .child(div().truncate().child(rule.schedule.describe()))
+                                .child(div().flex_shrink_0().child(self.shell_label(&rule.shell))),
                         ),
                 )
                 .child(
@@ -446,7 +459,7 @@ impl Workbench {
                         .icon(IconName::Play)
                         .primary()
                         .compact()
-                        .tooltip("Run once now (Ctrl+Enter)")
+                        .tooltip(format!("Run once now ({})", shortcut("Enter")))
                         .on_click(cx.listener(|this, _, _, cx| this.run_now(cx))),
                 )
                 .child(
@@ -557,7 +570,7 @@ impl Workbench {
                 .child(
                     div()
                         .p_3()
-                        .rounded(px(6.))
+                        .rounded(RADIUS_CONTROL)
                         .bg(theme.muted)
                         .border_1()
                         .border_color(theme.border)
@@ -587,14 +600,12 @@ impl Workbench {
             .child(detail_row(
                 "Next run",
                 label(
-                    if rule.enabled {
-                        format!(
-                            "{} · {}",
-                            fmt_until(rule.next_run, Utc::now()),
-                            fmt_datetime(rule.next_run)
-                        )
-                    } else {
-                        "Paused".to_string()
+                    match (rule.enabled, rule.next_run) {
+                        (false, _) => "Paused".to_string(),
+                        (true, Some(at)) => {
+                            format!("{} ({})", fmt_until(Some(at), Utc::now()), fmt_datetime(at))
+                        }
+                        (true, None) => fmt_until(None, Utc::now()),
                     },
                     theme,
                 ),
@@ -606,8 +617,10 @@ impl Workbench {
                     .h_flex()
                     .items_center()
                     .gap_2()
-                    .child(status_chip(rule.last_status, theme))
-                    .child(label(fmt_short(rule.last_run), theme))
+                    .child(status_label(rule.last_status, theme))
+                    .when_some(rule.last_run, |el, at| {
+                        el.child(label(fmt_short(at), theme).font_features(tabular_numbers()))
+                    })
                     .when_some(rule.last_exit_code, |el, code| {
                         el.child(
                             div()
@@ -636,28 +649,22 @@ impl Workbench {
         col = col
             .child(detail_row(
                 "Shell",
-                mono_value(
-                    match &rule.shell {
-                        ShellKind::Detected { key } => key.clone(),
-                        ShellKind::Custom { path, arg_template } => {
-                            format!("{path} {arg_template}")
-                        }
-                        ShellKind::Direct => "Direct (no shell)".into(),
-                    },
-                    missing,
-                    theme,
-                ),
+                match &rule.shell {
+                    ShellKind::Custom { path, arg_template } => {
+                        mono_value(format!("{path} {arg_template}"), false, theme)
+                    }
+                    shell => label(self.shell_label(shell), theme)
+                        .when(missing, |el| el.text_color(theme.warning))
+                        .into_any_element(),
+                },
                 theme,
             ))
             .child(detail_row(
                 "Working directory",
-                mono_value(
-                    rule.working_dir
-                        .clone()
-                        .unwrap_or_else(|| "Home folder".into()),
-                    false,
-                    theme,
-                ),
+                match &rule.working_dir {
+                    Some(dir) => mono_value(dir.clone(), false, theme),
+                    None => label("Home folder", theme).into_any_element(),
+                },
                 theme,
             ))
             .child(detail_row(
@@ -669,9 +676,9 @@ impl Workbench {
                 "Catch up",
                 label(
                     if rule.catch_up {
-                        "On: run once at startup if a tick was missed"
+                        "On: a missed time is made up with one run"
                     } else {
-                        "Off"
+                        "Off: missed times are skipped"
                     },
                     theme,
                 ),
@@ -688,32 +695,29 @@ impl Workbench {
                 theme,
             ));
 
-        col = col.child(
-            div()
-                .pt_3()
-                .v_flex()
-                .gap_2()
-                .child(label("Environment", theme))
-                .child(if rule.env.is_empty() {
-                    label("None", theme).into_any_element()
-                } else {
-                    div()
-                        .p_3()
-                        .rounded(px(6.))
-                        .bg(theme.muted)
-                        .border_1()
-                        .border_color(theme.border)
-                        .v_flex()
-                        .font_family(mono)
-                        .text_size(px(12.))
-                        .children(
-                            rule.env
-                                .iter()
-                                .map(|e| div().child(format!("{}={}", e.key, e.value))),
-                        )
-                        .into_any_element()
-                }),
-        );
+        col = col.child(detail_row(
+            "Environment",
+            if rule.env.is_empty() {
+                label("None", theme).into_any_element()
+            } else {
+                div()
+                    .p_3()
+                    .rounded(RADIUS_CONTROL)
+                    .bg(theme.muted)
+                    .border_1()
+                    .border_color(theme.border)
+                    .v_flex()
+                    .font_family(mono)
+                    .text_size(px(12.))
+                    .children(
+                        rule.env
+                            .iter()
+                            .map(|e| div().child(format!("{}={}", e.key, e.value))),
+                    )
+                    .into_any_element()
+            },
+            theme,
+        ));
 
         col.child(
             div()
@@ -751,7 +755,7 @@ impl Workbench {
                     .min_w(px(0.))
                     .text_size(px(12.))
                     .child(format!(
-                        "Delete \"{}\" and its run history? This cannot be undone.",
+                        "Delete \"{}\" and its run history? This can't be undone.",
                         rule.name
                     )),
             )
@@ -803,8 +807,8 @@ impl Workbench {
             .child(
                 div()
                     .w(px(110.))
-                    .font_family(theme.mono_font_family.clone())
                     .text_size(px(11.))
+                    .font_features(tabular_numbers())
                     .child(fmt_stamp(run.started_at)),
             )
             .child(
@@ -812,6 +816,7 @@ impl Workbench {
                     .w(px(58.))
                     .text_size(px(11.))
                     .text_color(theme.muted_foreground)
+                    .font_features(tabular_numbers())
                     .child(duration),
             )
             .child(
@@ -911,14 +916,14 @@ impl Workbench {
                             .h_flex()
                             .items_center()
                             .gap_2()
+                            .child(status_label(status, theme))
                             .child(
                                 div()
-                                    .font_family(theme.mono_font_family.clone())
                                     .text_size(px(11.))
                                     .text_color(theme.muted_foreground)
+                                    .font_features(tabular_numbers())
                                     .child(fmt_stamp(run.started_at)),
                             )
-                            .child(status_chip(status, theme))
                             .when(!duration.is_empty(), |el| {
                                 el.child(
                                     div()
@@ -939,7 +944,7 @@ impl Workbench {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(theme.muted_foreground)
-                                    .child(format!("· {}", run.trigger)),
+                                    .child(format!("Triggered by {}", run.trigger)),
                             )
                             .child(div().flex_1())
                             .child(
@@ -1025,7 +1030,7 @@ impl Workbench {
                     Button::new("save-edit")
                         .label(if editing { "Save" } else { "Create" })
                         .primary()
-                        .tooltip("Save (Ctrl+Enter)")
+                        .tooltip(format!("Save ({})", shortcut("Enter")))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.save_editor(window, cx);
                         })),
@@ -1036,7 +1041,7 @@ impl Workbench {
             col = col.child(div().px_5().pb_3().child(warning_box(
                 IconName::CircleAlert,
                 theme.danger,
-                "Cannot save yet",
+                "Can't save yet",
                 &error,
                 theme,
             )));
@@ -1058,7 +1063,7 @@ impl Workbench {
                         .child(field("Name", Input::new(&self.name), theme))
                         .child(field(
                             "Command",
-                            Textarea::new(&self.command).h(px(96.)),
+                            code_input(Textarea::new(&self.command).h(px(96.)), theme),
                             theme,
                         ))
                         .child(setting_row(
@@ -1143,7 +1148,7 @@ impl Workbench {
             ScheduleMode::Cron => field_hint(
                 "Cron expression",
                 "5 fields, or 6 with a leading seconds field. Example: 0 9 * * 1-5",
-                Input::new(&self.cron),
+                code_input(Input::new(&self.cron), theme),
                 theme,
             )
             .into_any_element(),
@@ -1191,11 +1196,15 @@ impl Workbench {
 
         if custom {
             sec = sec
-                .child(field("Shell path", Input::new(&self.shell_path), theme))
+                .child(field(
+                    "Shell path",
+                    code_input(Input::new(&self.shell_path), theme),
+                    theme,
+                ))
                 .child(field_hint(
                     "Arguments",
                     "{cmd} is replaced by the rule's command.",
-                    Input::new(&self.shell_args),
+                    code_input(Input::new(&self.shell_args), theme),
                     theme,
                 ));
         }
@@ -1220,26 +1229,26 @@ impl Workbench {
                     .flex_wrap()
                     .child(div().w(px(150.)).child(field_hint(
                         "Timeout",
-                        "Seconds; 0 = no limit",
+                        "Seconds, 0 for no limit",
                         Input::new(&self.timeout),
                         theme,
                     )))
                     .child(div().flex_1().min_w(px(220.)).child(field_hint(
                         "Working directory",
-                        "Empty = your home folder",
-                        Input::new(&self.working_dir),
+                        "Leave empty for your home folder",
+                        code_input(Input::new(&self.working_dir), theme),
                         theme,
                     ))),
             )
             .child(field_hint(
                 "Environment",
                 "One KEY=VALUE per line, applied to this rule's process.",
-                Textarea::new(&self.env).h(px(84.)),
+                code_input(Textarea::new(&self.env).h(px(84.)), theme),
                 theme,
             ))
             .child(setting_row(
                 "Catch up missed runs",
-                "Run once at startup if a scheduled time was missed while Cronch was off.",
+                "If a scheduled time passes while the computer sleeps or Cronch is closed, run once when it's back.",
                 Switch::new("draft-catch-up")
                     .checked(draft.catch_up)
                     .small()
@@ -1369,7 +1378,7 @@ impl Workbench {
         match draft.to_rule(existing.as_ref(), Utc::now()) {
             Ok(rule) => {
                 if let Err(e) = self.store.upsert_rule(&rule) {
-                    self.edit_error = Some(format!("Save failed: {e}"));
+                    self.edit_error = Some(format!("Couldn't save the rule: {e}"));
                     cx.notify();
                     return;
                 }
@@ -1434,9 +1443,9 @@ impl Workbench {
             return;
         };
         let notice = if !rule.enabled {
-            "Rule is disabled"
+            "This rule is paused: switch Enabled on to run it"
         } else if rule.last_status == LastStatus::Running && rule.overlap == OverlapPolicy::Skip {
-            "Already running — this run was skipped"
+            "Still running, so this run was skipped"
         } else {
             "Run requested"
         };
@@ -1662,7 +1671,7 @@ fn warning_box(icon: IconName, color: Hsla, title: &str, body: &str, theme: &The
         .v_flex()
         .gap_1()
         .p_3()
-        .rounded(px(6.))
+        .rounded(RADIUS_CONTROL)
         .bg(color.opacity(0.08))
         .border_1()
         .border_color(color.opacity(0.3))

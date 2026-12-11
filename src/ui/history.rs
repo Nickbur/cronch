@@ -3,7 +3,8 @@
 use super::Workbench;
 use super::format::{fmt_duration, fmt_stamp, run_status, status_word};
 use super::state::{InspectorTab, View};
-use super::widgets::{divider, status_chip, status_color, status_dot};
+use super::theme::tabular_numbers;
+use super::widgets::{divider, status_color, status_dot, status_label};
 use crate::storage::RecentRun;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
@@ -159,22 +160,12 @@ impl Workbench {
                         div()
                             .h_flex()
                             .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_size(px(11.))
-                                    .text_color(theme.muted_foreground)
-                                    .child(fmt_stamp(run.started_at)),
-                            )
-                            .when(!duration.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(theme.muted_foreground)
-                                        .child(format!("· {duration}")),
-                                )
-                            }),
+                            .gap_3()
+                            .text_size(px(11.))
+                            .text_color(theme.muted_foreground)
+                            .font_features(tabular_numbers())
+                            .child(div().child(fmt_stamp(run.started_at)))
+                            .when(!duration.is_empty(), |el| el.child(div().child(duration))),
                     ),
             )
             .child(
@@ -255,12 +246,12 @@ impl Workbench {
                 .h_flex()
                 .items_center()
                 .gap_3()
-                .child(status_chip(status, theme))
+                .child(status_label(status, theme))
                 .child(
                     div()
-                        .font_family(theme.mono_font_family.clone())
                         .text_size(px(11.))
                         .text_color(theme.muted_foreground)
+                        .font_features(tabular_numbers())
                         .child(fmt_stamp(run.started_at)),
                 )
                 .when(!duration.is_empty(), |el| {

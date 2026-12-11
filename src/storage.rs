@@ -364,8 +364,8 @@ impl Store {
         Ok(())
     }
 
-    /// List recent runs WITHOUT stdout/stderr bodies (bounded memory; bodies
-    /// are fetched per-run via [`Store::get_run`] when actually shown).
+    /// List recent runs without stdout/stderr bodies (bounded memory); bodies
+    /// are fetched per run via [`Store::get_run`] when shown.
     pub fn list_runs(&self, rule_id: Uuid, limit: i64) -> Result<Vec<RunRecord>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -505,11 +505,18 @@ impl Store {
     }
 
     /// Delete history older than `days` days. If `days <= 0`, keep everything.
+    /// A retention so long that its cutoff falls before the representable
+    /// range deletes nothing: subtracting it directly would panic, and with
+    /// `panic = "abort"` the saved setting would crash every start.
     pub fn prune_history(&self, days: i64) -> Result<usize> {
         if days <= 0 {
             return Ok(0);
         }
-        let cutoff = Utc::now() - chrono::Duration::days(days);
+        let Some(cutoff) =
+            chrono::Duration::try_days(days).and_then(|age| Utc::now().checked_sub_signed(age))
+        else {
+            return Ok(0);
+        };
         let conn = self.conn.lock().unwrap();
         let n = conn.execute(
             "DELETE FROM runs WHERE started_at < ?1 AND finished_at IS NOT NULL",
@@ -803,6 +810,13 @@ mod tests {
             conn.execute("UPDATE runs SET started_at = ?1", params![old])
                 .unwrap();
         }
+
+        assert_eq!(
+            store.prune_history(i64::MAX).unwrap(),
+            0,
+            "a retention past the calendar keeps everything instead of panicking"
+        );
+        assert_eq!(store.prune_history(200_000_000).unwrap(), 0);
 
         let n = store.prune_history(5).unwrap();
         assert_eq!(n, 1, "only the finished run may be pruned");

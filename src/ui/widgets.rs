@@ -1,8 +1,9 @@
 //! Small reusable pieces of the workbench: fields, segmented controls, status
-//! dots, empty states and the run output viewer.
+//! dots and labels, empty states and the run output viewer.
 
 use crate::model::{LastStatus, RunRecord};
 use crate::ui::format::{Tone, display_output, status_tone, status_word};
+use crate::ui::theme::RADIUS_CONTROL;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{Icon, Theme};
@@ -86,7 +87,7 @@ pub fn segment(
         .px_3()
         .h_flex()
         .items_center()
-        .rounded(px(5.))
+        .rounded(RADIUS_CONTROL)
         .border_1()
         .border_color(if active { accent } else { line })
         .text_xs()
@@ -200,8 +201,11 @@ pub fn setting_row(
         .items_center()
         .gap_6()
         .child(
+            // `min_w(0)` lets a long description wrap instead of pushing the
+            // control past the edge of the page.
             div()
                 .flex_1()
+                .min_w(px(0.))
                 .v_flex()
                 .gap_1()
                 .child(div().font_weight(FontWeight::MEDIUM).child(title.into()))
@@ -212,6 +216,14 @@ pub fn setting_row(
                         .child(description.into()),
                 ),
         )
+        .child(div().flex_shrink_0().child(control))
+}
+
+/// A form control that takes code (a command, a cron expression, a path), set
+/// in the monospace family like the code blocks that show it later.
+pub fn code_input(control: impl IntoElement, theme: &Theme) -> impl IntoElement {
+    div()
+        .font_family(theme.mono_font_family.clone())
         .child(control)
 }
 
@@ -246,7 +258,7 @@ fn output_block(
         .child(
             div()
                 .p_3()
-                .rounded(px(6.))
+                .rounded(RADIUS_CONTROL)
                 .bg(theme.muted)
                 .border_1()
                 .border_color(theme.border)
@@ -265,15 +277,17 @@ fn output_block(
         )
 }
 
-/// A horizontal status chip used for a run's outcome.
-pub fn status_chip(status: LastStatus, theme: &Theme) -> impl IntoElement {
+/// A run's outcome as a dot and a word in the status colour. No filled badge:
+/// the colour marks the status, the word carries it for anyone who cannot
+/// tell the colours apart.
+pub fn status_label(status: LastStatus, theme: &Theme) -> impl IntoElement {
     let color = status_color(theme, status);
     div()
-        .px_2()
-        .py_1()
-        .rounded(px(4.))
-        .bg(color.opacity(0.12))
+        .h_flex()
+        .items_center()
+        .gap_2()
         .text_xs()
         .text_color(color)
+        .child(status_dot(color))
         .child(status_word(status))
 }
