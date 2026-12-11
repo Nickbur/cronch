@@ -62,8 +62,10 @@ Cronch follows the system theme. Settings can pin it to light or dark.
 - Gives each rule its own environment variables and working directory, on top of your login environment, so a command finds the same tools it finds in your terminal.
 - Runs a rule by hand with Run now, without touching its schedule.
 - Keeps run history for as many days as you set, or forever.
+- Notifies you when a rule starts failing and when it works again, after every run, or never, as each rule says. A red dot on the tray icon shows that a rule is failing.
 - Exports every rule to a JSON file and imports it on another computer. An import never overwrites a rule: one that already exists comes in as a copy.
 - Starts at login, hides to the tray when you close the window, and runs as a single instance.
+- Updates itself when you allow it: Check now in Settings, or a daily check you switch on, then Install and restart. Every download is checked against Cronch's signing key before it installs.
 
 ## How it runs
 
@@ -74,14 +76,27 @@ A run more than 5 minutes late counts as missed. With catch-up on, a rule runs o
 ## Your data
 
 - Rules, settings and run history live in one SQLite database in your user data folder: `%APPDATA%\burakov\Cronch\data` on Windows, `~/Library/Application Support/net.burakov.Cronch` on macOS.
-- Cronch has no account, no telemetry and no analytics. It makes no network requests of its own; the only traffic is what your commands send.
+- Cronch has no account, no telemetry and no analytics. It goes online only to check for updates, and only after you press Check now or switch on the daily check: then it asks GitHub for the latest release. All other traffic is what your commands send.
 - Commands run with your user permissions. Cronch never asks for administrator rights. Add only commands you trust.
 
 ## Install
 
-The install guide and downloads are at **[docs.burakov.net/cronch](https://docs.burakov.net/cronch)**. Binary releases appear there as they ship.
+Each release on the [Releases page](https://github.com/Nickbur/cronch/releases) has:
 
-To build it yourself, see [BUILD.md](BUILD.md). It needs Rust 1.100 or newer:
+- `Cronch-win-x64.exe`, an installer that puts Cronch in `%LOCALAPPDATA%\Programs\Cronch` for your account, with no administrator rights. Uninstall it from Settings > Apps like any other app.
+- `Cronch-win-x64-portable.zip`, the same app without an installer.
+- `Cronch-mac-arm64.dmg` for Apple Silicon and `Cronch-mac-x64.dmg` for Intel Macs, signed and notarized.
+- `SHA256SUMS.txt` with the checksum of every file.
+
+Package managers get each release too:
+
+```bash
+winget install burakov.Cronch
+scoop bucket add burakov https://github.com/Nickbur/scoop-bucket && scoop install cronch
+brew install --cask nickbur/tap/cronch
+```
+
+Until the first release is published, build Cronch yourself; [BUILD.md](BUILD.md) has the steps. It needs Rust 1.100 or newer:
 
 ```bash
 git clone https://github.com/Nickbur/cronch.git
@@ -89,7 +104,7 @@ cd cronch
 cargo build --release
 ```
 
-Until the binaries are signed, Windows may show a SmartScreen warning and macOS may block the first launch. An app that runs commands and starts at login has the same shape as some malware, so the operating system asks first. The install guide shows how to let it through.
+Windows shows a SmartScreen warning for a new release until enough people have downloaded it: More info, then Run anyway. The [troubleshooting page](https://docs.burakov.net/cronch/troubleshooting) has the steps.
 
 ## Questions
 

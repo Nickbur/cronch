@@ -1,6 +1,8 @@
 //! SQLite persistence (single source of truth): rules, run history, settings.
 
-use crate::model::{EnvVar, LastStatus, OverlapPolicy, Rule, RunRecord, Schedule, ShellKind};
+use crate::model::{
+    EnvVar, LastStatus, NotifyPolicy, OverlapPolicy, Rule, RunRecord, Schedule, ShellKind,
+};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -41,7 +43,8 @@ CREATE TABLE IF NOT EXISTS rules (
     next_run       TEXT,
     last_exit_code INTEGER,
     last_status    TEXT NOT NULL,
-    timeout_secs   INTEGER NOT NULL DEFAULT 0
+    timeout_secs   INTEGER NOT NULL DEFAULT 0,
+    notify         TEXT NOT NULL DEFAULT 'OnFailure'
 );
 
 CREATE TABLE IF NOT EXISTS runs (
@@ -92,8 +95,20 @@ fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
     if !has_column(conn, "runs", "status")? {
         conn.execute_batch("ALTER TABLE runs ADD COLUMN status TEXT")?;
     }
+    // Rules from before notifications existed report their failures, like a
+    // new rule does.
+    if !has_column(conn, "rules", "notify")? {
+        conn.execute_batch(
+            "ALTER TABLE rules ADD COLUMN notify TEXT NOT NULL DEFAULT 'OnFailure'",
+        )?;
+    }
     Ok(())
 }
+
+/// A run's outcome as notifications and the tray read it: the recorded
+/// status, or the `success` flag for rows from before statuses were stored.
+/// Skipped and cancelled runs are neither a success nor a failure.
+const OUTCOME_SQL: &str = "COALESCE(status, CASE success WHEN 1 THEN 'Success' ELSE 'Failed' END)";
 
 fn parse_dt(s: &str) -> Result<DateTime<Utc>> {
     Ok(DateTime::parse_from_rfc3339(s)?.with_timezone(&Utc))
@@ -124,6 +139,7 @@ struct RawRule {
     last_exit_code: Option<i64>,
     last_status: String,
     timeout_secs: i64,
+    notify: String,
 }
 
 impl RawRule {
@@ -149,11 +165,12 @@ impl RawRule {
             last_exit_code: self.last_exit_code.map(|v| v as i32),
             last_status: LastStatus::from_str_lossy(&self.last_status),
             timeout_secs: self.timeout_secs,
+            notify: NotifyPolicy::from_str_lossy(&self.notify),
         })
     }
 }
 
-const RULE_COLUMNS: &str = "id,name,enabled,command,shell,schedule,catch_up,overlap,working_dir,env,created_at,last_run,next_run,last_exit_code,last_status,timeout_secs";
+const RULE_COLUMNS: &str = "id,name,enabled,command,shell,schedule,catch_up,overlap,working_dir,env,created_at,last_run,next_run,last_exit_code,last_status,timeout_secs,notify";
 
 fn map_raw_rule(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawRule> {
     Ok(RawRule {
@@ -173,6 +190,7 @@ fn map_raw_rule(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawRule> {
         last_exit_code: row.get(13)?,
         last_status: row.get(14)?,
         timeout_secs: row.get(15)?,
+        notify: row.get(16)?,
     })
 }
 
@@ -220,15 +238,15 @@ impl Store {
     pub fn upsert_rule(&self, rule: &Rule) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO rules (id,name,enabled,command,shell,schedule,catch_up,overlap,working_dir,env,created_at,last_run,next_run,last_exit_code,last_status,timeout_secs)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+            "INSERT INTO rules (id,name,enabled,command,shell,schedule,catch_up,overlap,working_dir,env,created_at,last_run,next_run,last_exit_code,last_status,timeout_secs,notify)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
              ON CONFLICT(id) DO UPDATE SET
                name=excluded.name, enabled=excluded.enabled, command=excluded.command,
                shell=excluded.shell, schedule=excluded.schedule, catch_up=excluded.catch_up,
                overlap=excluded.overlap, working_dir=excluded.working_dir, env=excluded.env,
                last_run=excluded.last_run, next_run=excluded.next_run,
                last_exit_code=excluded.last_exit_code, last_status=excluded.last_status,
-               timeout_secs=excluded.timeout_secs",
+               timeout_secs=excluded.timeout_secs, notify=excluded.notify",
             params![
                 rule.id.to_string(),
                 rule.name,
@@ -246,9 +264,45 @@ impl Store {
                 rule.last_exit_code,
                 rule.last_status.as_str(),
                 rule.timeout_secs,
+                rule.notify.as_str(),
             ],
         )?;
         Ok(())
+    }
+
+    /// Whether the rule's last finished run before `run_id` failed (Failed or
+    /// TimedOut); `None` when it has no such run, e.g. a new rule or history
+    /// pruned away. Skipped and cancelled runs are passed over.
+    pub fn failed_before(&self, rule_id: Uuid, run_id: i64) -> Result<Option<bool>> {
+        let conn = self.conn.lock().unwrap();
+        let sql = format!(
+            "SELECT {OUTCOME_SQL} AS outcome FROM runs
+             WHERE rule_id = ?1 AND id < ?2 AND finished_at IS NOT NULL
+               AND {OUTCOME_SQL} IN ('Success', 'Failed', 'TimedOut')
+             ORDER BY id DESC LIMIT 1"
+        );
+        let outcome: Option<String> = conn
+            .query_row(&sql, params![rule_id.to_string(), run_id], |r| r.get(0))
+            .optional()?;
+        Ok(outcome.map(|o| o != LastStatus::Success.as_str()))
+    }
+
+    /// How many switched-on rules are failing: their last finished run, not
+    /// counting skipped and cancelled ones, failed or timed out. A run in
+    /// progress doesn't clear it, so the tray dot stays put while a failing
+    /// rule runs again.
+    pub fn failing_rule_count(&self) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let sql = format!(
+            "SELECT COUNT(*) FROM rules r WHERE r.enabled = 1 AND (
+                SELECT {OUTCOME_SQL} FROM runs
+                WHERE rule_id = r.id AND finished_at IS NOT NULL
+                  AND {OUTCOME_SQL} IN ('Success', 'Failed', 'TimedOut')
+                ORDER BY id DESC LIMIT 1
+             ) IN ('Failed', 'TimedOut')"
+        );
+        let n: i64 = conn.query_row(&sql, [], |r| r.get(0))?;
+        Ok(n as usize)
     }
 
     pub fn delete_rule(&self, id: Uuid) -> Result<()> {
@@ -571,6 +625,15 @@ mod tests {
             crate::model::default_timeout_secs(),
             "timeout must round-trip"
         );
+        assert_eq!(got.notify, NotifyPolicy::OnFailure);
+        let mut quiet = got.clone();
+        quiet.notify = NotifyPolicy::Off;
+        store.upsert_rule(&quiet).unwrap();
+        assert_eq!(
+            store.get_rule(rule.id).unwrap().unwrap().notify,
+            NotifyPolicy::Off,
+            "notify must round-trip through an update"
+        );
         assert_eq!(store.list_rules().unwrap().len(), 1);
         store.delete_rule(rule.id).unwrap();
         assert_eq!(store.list_rules().unwrap().len(), 0);
@@ -618,6 +681,10 @@ mod tests {
             timeout, 0,
             "rules from before timeouts existed must keep running without a limit"
         );
+        let notify: String = conn
+            .query_row("SELECT notify FROM rules WHERE id = 'x'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(notify, "OnFailure", "old rules report their failures");
     }
 
     #[test]
@@ -729,6 +796,102 @@ mod tests {
         let run = store.get_run(run_id).unwrap().unwrap();
         assert_eq!(run.status, Some(LastStatus::TimedOut));
         assert!(!run.success, "a timed-out run is not a success");
+    }
+
+    fn finished(store: &Store, rule_id: Uuid, status: LastStatus) -> i64 {
+        let run_id = store.begin_run(rule_id, Utc::now(), "schedule").unwrap();
+        store
+            .finish_run(run_id, Utc::now(), None, status, "", "")
+            .unwrap();
+        run_id
+    }
+
+    #[test]
+    fn failed_before_reads_the_last_finished_outcome() {
+        let store = Store::open_in_memory().unwrap();
+        let rule = Rule::new(
+            "r".into(),
+            "echo".into(),
+            ShellKind::Direct,
+            Schedule::Interval { seconds: 5 },
+        );
+        store.upsert_rule(&rule).unwrap();
+        let first = store.begin_run(rule.id, Utc::now(), "schedule").unwrap();
+        assert_eq!(store.failed_before(rule.id, first).unwrap(), None);
+
+        finished(&store, rule.id, LastStatus::TimedOut);
+        let next = finished(&store, rule.id, LastStatus::Success);
+        assert_eq!(
+            store.failed_before(rule.id, next).unwrap(),
+            Some(true),
+            "a timeout counts as a failure"
+        );
+
+        store
+            .record_skipped(rule.id, Utc::now(), "schedule", "skipped")
+            .unwrap();
+        finished(&store, rule.id, LastStatus::Cancelled);
+        let open = store.begin_run(rule.id, Utc::now(), "schedule").unwrap();
+        assert_eq!(
+            store.failed_before(rule.id, open).unwrap(),
+            Some(false),
+            "skipped and cancelled runs are passed over"
+        );
+    }
+
+    #[test]
+    fn failed_before_reads_old_rows_by_their_success_flag() {
+        let store = Store::open_in_memory().unwrap();
+        let rule = Rule::new(
+            "r".into(),
+            "echo".into(),
+            ShellKind::Direct,
+            Schedule::Interval { seconds: 5 },
+        );
+        store.upsert_rule(&rule).unwrap();
+        let old = finished(&store, rule.id, LastStatus::Failed);
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE runs SET status = NULL WHERE id = ?1", params![old])
+            .unwrap();
+        let next = store.begin_run(rule.id, Utc::now(), "schedule").unwrap();
+        assert_eq!(store.failed_before(rule.id, next).unwrap(), Some(true));
+    }
+
+    #[test]
+    fn failing_rules_are_switched_on_rules_whose_last_run_failed() {
+        let store = Store::open_in_memory().unwrap();
+        let rule = |name: &str| {
+            let r = Rule::new(
+                name.into(),
+                "echo".into(),
+                ShellKind::Direct,
+                Schedule::Interval { seconds: 5 },
+            );
+            store.upsert_rule(&r).unwrap();
+            r
+        };
+        let failing = rule("failing");
+        let recovered = rule("recovered");
+        let mut off = rule("off");
+        let never = rule("never ran");
+        assert_eq!(store.failing_rule_count().unwrap(), 0);
+
+        finished(&store, failing.id, LastStatus::Failed);
+        // A failing rule running again still counts until the run finishes.
+        store.begin_run(failing.id, Utc::now(), "schedule").unwrap();
+        finished(&store, recovered.id, LastStatus::TimedOut);
+        finished(&store, recovered.id, LastStatus::Success);
+        finished(&store, off.id, LastStatus::Failed);
+        off.enabled = false;
+        store.upsert_rule(&off).unwrap();
+        store
+            .record_skipped(never.id, Utc::now(), "schedule", "skipped")
+            .unwrap();
+
+        assert_eq!(store.failing_rule_count().unwrap(), 1);
     }
 
     #[test]

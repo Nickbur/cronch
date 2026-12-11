@@ -1,0 +1,43 @@
+# The same gate as `npm run build`, for every push and pull request, on both
+# systems Cronch runs on. Pull requests from forks run here too: this workflow
+# reads no secrets and writes nothing.
+name: CI
+
+on:
+    push:
+        branches: [main, develop]
+    pull_request:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ci-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    build:
+        name: Build (${{ matrix.os }})
+        strategy:
+            fail-fast: false
+            matrix:
+                os: [windows-latest, macos-latest]
+        runs-on: ${{ matrix.os }}
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: Rust
+              run: rustup update stable && rustup default stable
+
+            - uses: Swatinem/rust-cache@v2
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+
+            # No lockfile in the repository, so `npm install`, never `npm ci`.
+            - name: Node tools
+              run: npm install
+
+            - name: Build
+              run: npm run build

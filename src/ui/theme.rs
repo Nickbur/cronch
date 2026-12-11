@@ -111,6 +111,10 @@ const LIGHT: Palette = Palette {
     warning_fg: 0xF8FAF9,
 };
 
+/// The failure dot on the tray icon, as `0xRRGGBB`: the dark palette's
+/// danger, because Windows taskbars and macOS menu bars are dark by default.
+pub const TRAY_DANGER: u32 = DARK.danger;
+
 /// Whether a platform appearance is one of the dark variants.
 pub fn is_dark(appearance: WindowAppearance) -> bool {
     matches!(

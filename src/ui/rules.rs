@@ -6,13 +6,14 @@ use super::editor::{self, IntervalUnit, ScheduleMode, ShellChoice};
 use super::format::{
     fmt_datetime, fmt_duration, fmt_short, fmt_stamp, fmt_until, run_status, shortcut, status_word,
 };
+use super::platform;
 use super::state::{InspectorTab, Notice, View, filter_rules, rule_status_word, shell_missing};
 use super::theme::{RADIUS_CONTROL, tabular_numbers};
 use super::widgets::{
     code_input, divider, empty, field, field_hint, segment, setting_row, status_color, status_dot,
     status_label, tab,
 };
-use crate::model::{LastStatus, OverlapPolicy, Rule, ShellKind};
+use crate::model::{LastStatus, NotifyPolicy, OverlapPolicy, Rule, ShellKind};
 use chrono::Utc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
@@ -54,6 +55,34 @@ fn overlap_hint(policy: OverlapPolicy) -> &'static str {
             "If the previous run is still going, run once more as soon as it finishes."
         }
         OverlapPolicy::Parallel => "Start every run, even when an earlier one is still going.",
+    }
+}
+
+/// Every notify setting, in the order the editor shows them.
+const NOTIFY_POLICIES: [NotifyPolicy; 3] = [
+    NotifyPolicy::OnFailure,
+    NotifyPolicy::EveryRun,
+    NotifyPolicy::Off,
+];
+
+/// The recipes page of the user guide: commands to start a rule from.
+const RECIPES_URL: &str = "https://docs.burakov.net/cronch/recipes";
+
+fn notify_label(policy: NotifyPolicy) -> &'static str {
+    match policy {
+        NotifyPolicy::OnFailure => "On failure",
+        NotifyPolicy::EveryRun => "Every run",
+        NotifyPolicy::Off => "Off",
+    }
+}
+
+fn notify_hint(policy: NotifyPolicy) -> &'static str {
+    match policy {
+        NotifyPolicy::OnFailure => {
+            "When a run fails or times out, and when the rule works again. Failures in a row notify once."
+        }
+        NotifyPolicy::EveryRun => "After every run, with how it went.",
+        NotifyPolicy::Off => "Never. A failing rule still marks the tray icon.",
     }
 }
 
@@ -212,6 +241,45 @@ impl Workbench {
                                         cx.notify();
                                     })),
                             ),
+                    ),
+            );
+        }
+
+        if let Some(at) = self.crash {
+            let message = crate::notify::crash_message(&fmt_datetime(at));
+            col = col.child(
+                div()
+                    .px_4()
+                    .py_3()
+                    .v_flex()
+                    .gap_1()
+                    .bg(theme.background)
+                    .border_y_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.danger)
+                            .child(message.title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted_foreground)
+                            .child(message.body),
+                    )
+                    .child(
+                        div().pt_1().h_flex().items_center().gap_2().child(
+                            Button::new("crash-dismiss")
+                                .label("Dismiss")
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.crash = None;
+                                    cx.notify();
+                                })),
+                        ),
                     ),
             );
         }
@@ -693,6 +761,16 @@ impl Workbench {
                     .child(hint(overlap_hint(rule.overlap), theme))
                     .into_any_element(),
                 theme,
+            ))
+            .child(detail_row(
+                "Notifications",
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .child(label(notify_label(rule.notify), theme))
+                    .child(hint(self.notify_hint_text(rule.notify), theme))
+                    .into_any_element(),
+                theme,
             ));
 
         col = col.child(detail_row(
@@ -1061,11 +1139,34 @@ impl Workbench {
                         .v_flex()
                         .gap_5()
                         .child(field("Name", Input::new(&self.name), theme))
-                        .child(field(
-                            "Command",
-                            code_input(Textarea::new(&self.command).h(px(96.)), theme),
-                            theme,
-                        ))
+                        .child(
+                            div()
+                                .v_flex()
+                                .gap_1()
+                                .child(field(
+                                    "Command",
+                                    code_input(Textarea::new(&self.command).h(px(96.)), theme),
+                                    theme,
+                                ))
+                                .child(
+                                    div()
+                                        .h_flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Commands for backups, cleanup and checks:")
+                                        .child(
+                                            Button::new("open-recipes")
+                                                .label("Recipes")
+                                                .link()
+                                                .small()
+                                                .on_click(|_, _, _| {
+                                                    platform::open_url(RECIPES_URL)
+                                                }),
+                                        ),
+                                ),
+                        )
                         .child(setting_row(
                             "Enabled",
                             "Runs on its schedule.",
@@ -1217,6 +1318,7 @@ impl Workbench {
             return div().into_any_element();
         };
         let overlap = draft.overlap;
+        let notify = draft.notify;
 
         div()
             .v_flex()
@@ -1279,7 +1381,35 @@ impl Workbench {
                     ))
                     .child(hint(overlap_hint(overlap), theme)),
             )
+            .child(
+                div()
+                    .v_flex()
+                    .gap_2()
+                    .child(label("Notifications", theme))
+                    .child(div().h_flex().gap_2().children(
+                        NOTIFY_POLICIES.iter().enumerate().map(|(ix, policy)| {
+                            let policy = *policy;
+                            segment(
+                                ("notify-policy", ix),
+                                notify_label(policy),
+                                notify == policy,
+                                cx.listener(move |this, _, _, cx| this.set_notify(policy, cx)),
+                                theme,
+                            )
+                        }),
+                    ))
+                    .child(hint(self.notify_hint_text(notify), theme)),
+            )
             .into_any_element()
+    }
+
+    /// What a notify setting does, or that the Settings switch silences it.
+    fn notify_hint_text(&self, policy: NotifyPolicy) -> &'static str {
+        if self.notifications || policy == NotifyPolicy::Off {
+            notify_hint(policy)
+        } else {
+            "Notifications are off for every rule in Settings."
+        }
     }
 
     // --- Transitions -------------------------------------------------------
@@ -1496,6 +1626,18 @@ impl Workbench {
         cx.notify();
     }
 
+    /// A click on a rule's notification: its Runs tab, unless the editor is
+    /// open, where moving away would throw the user's changes out.
+    pub(crate) fn show_rule_runs(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if self.draft.is_some() {
+            return;
+        }
+        self.open_rule(id, cx);
+        if self.selected == Some(id) {
+            self.set_tab(InspectorTab::Runs, cx);
+        }
+    }
+
     pub(crate) fn set_tab(&mut self, tab: InspectorTab, cx: &mut Context<Self>) {
         self.confirm_delete = false;
         self.tab = tab;
@@ -1515,6 +1657,13 @@ impl Workbench {
     pub(crate) fn set_interval_unit(&mut self, unit: IntervalUnit, cx: &mut Context<Self>) {
         if let Some(draft) = &mut self.draft {
             draft.schedule.interval_unit = unit;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_notify(&mut self, notify: NotifyPolicy, cx: &mut Context<Self>) {
+        if let Some(draft) = &mut self.draft {
+            draft.notify = notify;
         }
         cx.notify();
     }

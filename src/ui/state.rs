@@ -5,6 +5,7 @@ use crate::model::{Rule, RunRecord, ShellKind};
 use crate::shell::ShellCatalog;
 use crate::storage::RecentRun;
 use crate::ui::format::status_word;
+use crate::update::Available;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
@@ -216,6 +217,35 @@ impl StatusLine {
     }
 }
 
+/// Where the Updates section of Settings stands.
+#[derive(Clone, Debug)]
+pub enum UpdateStatus {
+    /// Nothing checked from Settings this session.
+    Idle,
+    Checking,
+    UpToDate,
+    Available(Box<Available>),
+    /// Downloading and verifying this version.
+    Downloading(String),
+    Failed(String),
+}
+
+/// The line under the version in Settings. `found` is what the daily check
+/// found last, shown until Check now asks again.
+pub fn update_line(status: &UpdateStatus, found: Option<&str>) -> String {
+    match status {
+        UpdateStatus::Idle => match found {
+            Some(version) => format!("Cronch {version} is out. Check now to install it."),
+            None => "Check now asks GitHub for the latest version.".into(),
+        },
+        UpdateStatus::Checking => "Checking for updates...".into(),
+        UpdateStatus::UpToDate => "This is the latest version.".into(),
+        UpdateStatus::Available(available) => format!("Cronch {} is out.", available.version),
+        UpdateStatus::Downloading(version) => format!("Downloading Cronch {version}..."),
+        UpdateStatus::Failed(reason) => reason.clone(),
+    }
+}
+
 /// A transient message shown in the corner of the window.
 #[derive(Clone, Debug)]
 pub struct Notice {
@@ -342,6 +372,34 @@ mod tests {
         assert!(!shell_missing(&rules[0], &catalog), "powershell exists");
         assert!(shell_missing(&rules[1], &catalog), "git-bash is absent");
         assert!(!shell_missing(&rules[2], &catalog), "direct has no shell");
+    }
+
+    #[test]
+    fn the_update_line_says_where_the_check_stands() {
+        assert_eq!(
+            update_line(&UpdateStatus::Idle, None),
+            "Check now asks GitHub for the latest version."
+        );
+        assert_eq!(
+            update_line(&UpdateStatus::Idle, Some("1.2.0")),
+            "Cronch 1.2.0 is out. Check now to install it."
+        );
+        assert_eq!(
+            update_line(&UpdateStatus::Downloading("1.2.0".into()), None),
+            "Downloading Cronch 1.2.0..."
+        );
+        assert_eq!(
+            update_line(
+                &UpdateStatus::Failed("Couldn't check: offline".into()),
+                Some("1.2.0")
+            ),
+            "Couldn't check: offline"
+        );
+        assert_eq!(
+            update_line(&UpdateStatus::UpToDate, Some("1.2.0")),
+            "This is the latest version.",
+            "a fresh check wins over what the daily check found"
+        );
     }
 
     #[test]

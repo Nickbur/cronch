@@ -1,0 +1,247 @@
+# A tag `vX.Y.Z` builds the release: a signed Windows installer and portable
+# ZIP, signed and notarized macOS disk images for Apple Silicon and Intel, the
+# update archives and their signatures, latest.json for the in-app updater and
+# SHA256SUMS.txt. Everything lands in a draft GitHub release; publishing the
+# draft is the owner's click, and it starts `packages.yml`.
+#
+# Secrets live in the `release` environment (ai_deployment,
+# _external/github/cronch.md), so workflows from forks never see them.
+name: Release
+
+on:
+    push:
+        tags: ['v*.*.*']
+
+permissions:
+    contents: read
+
+env:
+    CARGO_PACKAGER_VERSION: 0.11.8
+
+jobs:
+    windows:
+        name: Windows installer
+        runs-on: windows-latest
+        environment: release
+        permissions:
+            contents: read
+            actions: read
+        outputs:
+            signed: ${{ steps.signing.outputs.signed }}
+        env:
+            SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+            CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+            CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
+        defaults:
+            run:
+                shell: bash
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: The tag matches Cargo.toml
+              run: |
+                  version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+                  if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+                      echo "FAIL: tag $GITHUB_REF_NAME, Cargo.toml $version"
+                      exit 1
+                  fi
+
+            - name: Rust
+              run: rustup update stable && rustup default stable
+
+            - uses: Swatinem/rust-cache@v2
+
+            - name: cargo-packager
+              run: cargo install cargo-packager --version "$CARGO_PACKAGER_VERSION" --locked
+
+            - name: Build
+              run: cargo build --release
+
+            - name: Signing
+              id: signing
+              run: echo "signed=${{ env.SIGNPATH_API_TOKEN != '' }}" >> "$GITHUB_OUTPUT"
+
+            # Windows signing goes through SignPath (free for open source).
+            # Without its token the release ships unsigned, as before.
+            - name: Upload the executable for signing
+              if: env.SIGNPATH_API_TOKEN != ''
+              id: unsigned-exe
+              uses: actions/upload-artifact@v7
+              with:
+                  name: unsigned-exe
+                  path: target/release/cronch.exe
+                  if-no-files-found: error
+
+            - name: Sign the executable
+              if: env.SIGNPATH_API_TOKEN != ''
+              uses: signpath/github-action-submit-signing-request@v3
+              with:
+                  api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+                  organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+                  project-slug: cronch
+                  signing-policy-slug: release-signing
+                  artifact-configuration-slug: executable
+                  github-artifact-id: ${{ steps.unsigned-exe.outputs.artifact-id }}
+                  wait-for-completion: true
+                  wait-for-completion-timeout-in-seconds: 3600
+                  output-artifact-directory: target/release
+
+            # The binary is already built (and signed), so packaging only wraps it.
+            - name: Package the installer
+              run: |
+                  cargo packager --release --formats nsis
+                  mkdir -p dist
+                  cp target/packages/*-setup.exe dist/Cronch-win-x64.exe
+
+            - name: Upload the installer for signing
+              if: env.SIGNPATH_API_TOKEN != ''
+              id: unsigned-setup
+              uses: actions/upload-artifact@v7
+              with:
+                  name: unsigned-setup
+                  path: dist/Cronch-win-x64.exe
+                  if-no-files-found: error
+
+            - name: Sign the installer
+              if: env.SIGNPATH_API_TOKEN != ''
+              uses: signpath/github-action-submit-signing-request@v3
+              with:
+                  api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+                  organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+                  project-slug: cronch
+                  signing-policy-slug: release-signing
+                  artifact-configuration-slug: installer
+                  github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+                  wait-for-completion: true
+                  wait-for-completion-timeout-in-seconds: 3600
+                  output-artifact-directory: dist
+
+            - name: Portable ZIP
+              shell: pwsh
+              run: Compress-Archive -Path target/release/cronch.exe, LICENSE-MIT, LICENSE-APACHE -DestinationPath dist/Cronch-win-x64-portable.zip
+
+            # The in-app updater only installs a download whose signature
+            # matches the key built into Cronch (src/update.rs).
+            - name: Sign the update
+              run: cargo packager signer sign dist/Cronch-win-x64.exe
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: windows
+                  path: dist/
+                  if-no-files-found: error
+
+    macos:
+        name: macOS disk image (${{ matrix.arch }})
+        runs-on: macos-latest
+        environment: release
+        strategy:
+            matrix:
+                include:
+                    - arch: arm64
+                      target: aarch64-apple-darwin
+                    - arch: x64
+                      target: x86_64-apple-darwin
+        env:
+            APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+            APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+            APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+            APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+            CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+            CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: The tag matches Cargo.toml
+              run: |
+                  version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+                  if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+                      echo "FAIL: tag $GITHUB_REF_NAME, Cargo.toml $version"
+                      exit 1
+                  fi
+
+            # Without the Developer ID certificate and notarization the app
+            # can't be opened on a current Mac, so there is no unsigned build.
+            - name: Signing secrets are set
+              run: |
+                  for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_KEY APPLE_API_ISSUER; do
+                      if [ -z "${!name}" ]; then
+                          echo "FAIL: the release environment has no $name"
+                          exit 1
+                      fi
+                  done
+
+            - name: Notarization key file
+              env:
+                  APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+              run: |
+                  key="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY.p8"
+                  printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$key"
+                  echo "APPLE_API_KEY_PATH=$key" >> "$GITHUB_ENV"
+
+            - name: Rust
+              run: rustup update stable && rustup default stable && rustup target add ${{ matrix.target }}
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: ${{ matrix.target }}
+
+            - name: cargo-packager
+              run: cargo install cargo-packager --version "$CARGO_PACKAGER_VERSION" --locked
+
+            - name: Build
+              run: cargo build --release --target ${{ matrix.target }}
+
+            # Signs and notarizes Cronch.app, makes the .dmg, and with the
+            # update key set, Cronch.app.tar.gz and its signature.
+            - name: Package, sign and notarize
+              run: |
+                  cargo packager --release --target ${{ matrix.target }} --formats app,dmg
+                  mkdir -p dist
+                  cp target/packages/*.dmg dist/Cronch-mac-${{ matrix.arch }}.dmg
+                  cp target/packages/*.app.tar.gz dist/Cronch-mac-${{ matrix.arch }}.app.tar.gz
+                  cp target/packages/*.app.tar.gz.sig dist/Cronch-mac-${{ matrix.arch }}.app.tar.gz.sig
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: macos-${{ matrix.arch }}
+                  path: dist/
+                  if-no-files-found: error
+
+    draft:
+        name: Draft release
+        needs: [windows, macos]
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+
+            - uses: actions/download-artifact@v8
+              with:
+                  path: dist
+                  pattern: '{windows,macos-*}'
+                  merge-multiple: true
+
+            - name: Manifests and checksums
+              run: node scripts/release.mjs dist "${GITHUB_REF_NAME#v}"
+
+            # SignPath Foundation asks every release it signed to say so.
+            - name: Draft the GitHub release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  SIGNED: ${{ needs.windows.outputs.signed }}
+              run: |
+                  version="${GITHUB_REF_NAME#v}"
+                  notes="What changed: https://burakov.net/projects/cronch/changelog/. Check a download against SHA256SUMS.txt."
+                  if [ "$SIGNED" = "true" ]; then
+                      notes="$notes"$'\n\n'"Free code signing provided by SignPath.io, certificate by SignPath Foundation."
+                  fi
+                  gh release create "$GITHUB_REF_NAME" --draft \
+                      --title "Cronch $version" \
+                      --notes "$notes" \
+                      dist/Cronch-* dist/latest.json dist/SHA256SUMS.txt

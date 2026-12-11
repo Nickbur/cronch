@@ -1,21 +1,24 @@
-//! The Settings view: appearance, startup, history retention, rules I/O, about.
+//! The Settings view: appearance, startup, notifications, updates, history
+//! retention, rules I/O, about.
 
 use super::Workbench;
 use super::format::{counted, parse_count};
 use super::platform;
-use super::state::{AppearanceMode, Notice, StatusLine};
+use super::state::{AppearanceMode, Notice, StatusLine, UpdateStatus, update_line};
 use super::theme::{self, RADIUS_CONTROL};
 use super::widgets::{divider, section_title, segment, setting_row};
 use crate::autostart;
 use crate::model::{LastStatus, Rule};
+use crate::notify;
 use crate::scheduler::EngineHandle;
 use crate::storage::Store;
+use crate::update::{self, Install};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Sizable, Theme};
+use gpui_kit::component::{Disableable as _, Sizable, Theme};
 use gpui_kit::*;
 use std::path::Path;
 
@@ -36,6 +39,12 @@ impl Workbench {
         self.retention.update(cx, |state, cx| {
             state.set_value(days.to_string(), window, cx)
         });
+        self.update_found = self
+            .store
+            .setting_get(update::AVAILABLE_SETTING)
+            .ok()
+            .flatten()
+            .filter(|version| !version.is_empty());
         self.settings_status = None;
         cx.notify();
     }
@@ -124,6 +133,44 @@ impl Workbench {
                     .checked(self.autostart)
                     .small()
                     .on_change(cx.listener(|this, on, _, cx| this.set_autostart(*on, cx))),
+                theme,
+            ))
+            .child(divider(theme))
+            .child(section_title("Notifications", theme))
+            .child(setting_row(
+                "Show notifications",
+                "Each rule picks when it notifies you, under Advanced in the editor. Off silences every rule.",
+                Switch::new("notifications")
+                    .checked(self.notifications)
+                    .small()
+                    .on_change(cx.listener(|this, on, _, cx| this.set_notifications(*on, cx))),
+                theme,
+            ))
+            .child(setting_row(
+                "Test",
+                "Shows a notification now, so you can see whether your system lets Cronch's notifications through.",
+                Button::new("test-notification")
+                    .label("Send a test notification")
+                    .icon(IconName::Bell)
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| this.send_test_notification(cx))),
+                theme,
+            ))
+            .child(divider(theme))
+            .child(section_title("Updates", theme))
+            .child(setting_row(
+                "Check for updates automatically",
+                "Once a day, Cronch asks GitHub whether a newer version is out. With this off, Cronch never goes online by itself.",
+                Switch::new("update-check")
+                    .checked(self.update_auto)
+                    .small()
+                    .on_change(cx.listener(|this, on, _, cx| this.set_update_auto(*on, cx))),
+                theme,
+            ))
+            .child(setting_row(
+                format!("Cronch {}", env!("CARGO_PKG_VERSION")),
+                update_line(&self.update_status, self.update_found.as_deref()),
+                self.update_controls(cx),
                 theme,
             ))
             .child(divider(theme))
@@ -326,6 +373,180 @@ impl Workbench {
         cx.notify();
     }
 
+    fn set_notifications(&mut self, on: bool, cx: &mut Context<Self>) {
+        let status = match self
+            .store
+            .setting_set(notify::ENABLED_SETTING, if on { "1" } else { "0" })
+        {
+            Ok(()) => {
+                self.notifications = on;
+                StatusLine::info(if on {
+                    "Notifications are on."
+                } else {
+                    "Notifications are off for every rule."
+                })
+            }
+            Err(e) => {
+                log::warn!("cannot save the notifications setting: {e}");
+                StatusLine::error(format!("Couldn't save the setting: {e}"))
+            }
+        };
+        self.notice = Some(Notice::new(status.text.trim_end_matches('.')));
+        self.settings_status = Some(status);
+        cx.notify();
+    }
+
+    /// A click on the new-version notification: Settings, unless the editor
+    /// is open, where moving away would throw the user's changes out.
+    pub(crate) fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft.is_none() {
+            self.open_settings(window, cx);
+        }
+    }
+
+    /// The buttons next to the version: Check now, or what to do with a
+    /// version that is out.
+    fn update_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        let busy = matches!(
+            self.update_status,
+            UpdateStatus::Checking | UpdateStatus::Downloading(_)
+        );
+        let mut row = div().h_flex().gap_2();
+        if let UpdateStatus::Available(available) = &self.update_status {
+            let page = update::release_page(&available.version);
+            row = row.child(
+                Button::new("update-notes")
+                    .label("What's new")
+                    .small()
+                    .ghost()
+                    .on_click(move |_, _, _| platform::open_url(&page)),
+            );
+            row =
+                row.child(if self.install == Install::Installer {
+                    let available = available.as_ref().clone();
+                    Button::new("update-install")
+                        .label("Install and restart")
+                        .icon(IconName::ArrowDownToLine)
+                        .small()
+                        .primary()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.install_update(available.clone(), cx)
+                        }))
+                } else {
+                    // A portable copy or a package manager's folder updates the
+                    // way it was installed; the release page has every download.
+                    let page = update::release_page(&available.version);
+                    Button::new("update-download")
+                        .label("Download")
+                        .icon(IconName::ArrowDownToLine)
+                        .small()
+                        .on_click(move |_, _, _| platform::open_url(&page))
+                });
+        } else {
+            row = row.child(
+                Button::new("update-check-now")
+                    .label("Check now")
+                    .small()
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.check_for_update(cx))),
+            );
+        }
+        row.into_any_element()
+    }
+
+    fn set_update_auto(&mut self, on: bool, cx: &mut Context<Self>) {
+        let status = match self
+            .store
+            .setting_set(update::AUTO_CHECK_SETTING, if on { "1" } else { "0" })
+        {
+            Ok(()) => {
+                self.update_auto = on;
+                StatusLine::info(if on {
+                    "Cronch checks for updates once a day."
+                } else {
+                    "Cronch doesn't check for updates by itself."
+                })
+            }
+            Err(e) => {
+                log::warn!("cannot save the update check setting: {e}");
+                StatusLine::error(format!("Couldn't save the setting: {e}"))
+            }
+        };
+        self.settings_status = Some(status);
+        cx.notify();
+    }
+
+    /// Check now: ask the release feed off the UI thread.
+    fn check_for_update(&mut self, cx: &mut Context<Self>) {
+        self.update_status = UpdateStatus::Checking;
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async { update::check(&update::Feed::official(), env!("CARGO_PKG_VERSION")) });
+        cx.spawn(
+            async move |this: WeakEntity<Workbench>, cx: &mut AsyncApp| {
+                let result = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.update_status = match result {
+                        Ok(Some(available)) => {
+                            this.update_found = Some(available.version.clone());
+                            UpdateStatus::Available(Box::new(available))
+                        }
+                        Ok(None) => {
+                            this.update_found = None;
+                            UpdateStatus::UpToDate
+                        }
+                        Err(e) => {
+                            log::warn!("update check failed: {e}");
+                            UpdateStatus::Failed(format!(
+                                "Couldn't check for updates: {e}. Try again later."
+                            ))
+                        }
+                    };
+                    cx.notify();
+                });
+            },
+        )
+        .detach();
+    }
+
+    /// Download and verify the update, start its installer, then quit the
+    /// normal way so running jobs stop cleanly before the files are replaced.
+    fn install_update(&mut self, available: update::Available, cx: &mut Context<Self>) {
+        self.update_status = UpdateStatus::Downloading(available.version.clone());
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let bytes = update::download(&available)?;
+            update::start_install(&available, bytes)
+        });
+        cx.spawn(
+            async move |this: WeakEntity<Workbench>, cx: &mut AsyncApp| match task.await {
+                Ok(()) => {
+                    log::info!("update installer started; quitting");
+                    cx.update(|cx| cx.quit());
+                }
+                Err(e) => {
+                    log::warn!("update install failed: {e}");
+                    let _ = this.update(cx, |this, cx| {
+                        this.update_status = UpdateStatus::Failed(format!(
+                            "Couldn't install the update: {e}. Try again later."
+                        ));
+                        cx.notify();
+                    });
+                }
+            },
+        )
+        .detach();
+    }
+
+    fn send_test_notification(&mut self, cx: &mut Context<Self>) {
+        self.notifier.show(&test_message(), notify::Opens::Window);
+        self.settings_status = Some(StatusLine::info(
+            "Test notification sent. If it didn't appear, check the notification settings of your system.",
+        ));
+        cx.notify();
+    }
+
     fn apply_retention(&mut self, cx: &mut Context<Self>) {
         let raw = self.retention.read(cx).value().to_string();
         let days = match parse_count(&raw, "History retention") {
@@ -418,6 +639,14 @@ impl Workbench {
 }
 
 /// Write every rule to `path`, returning the status line for the UI.
+/// What Settings' test button shows: the shape of a rule's notification.
+fn test_message() -> notify::Message {
+    notify::Message {
+        title: "Cronch test notification".into(),
+        body: "A rule's notification looks like this: its name and how the run went.".into(),
+    }
+}
+
 fn write_rules_file(store: &Store, path: &Path) -> StatusLine {
     let written = store
         .list_rules()

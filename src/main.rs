@@ -6,12 +6,14 @@ mod envres;
 mod executor;
 mod icon;
 mod model;
+mod notify;
 mod reopen;
 mod scheduler;
 mod shell;
 mod storage;
 mod tray;
 mod ui;
+mod update;
 
 use anyhow::Result;
 use gpui_kit::assets::AllAssets;
@@ -23,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tray_icon::TrayIconEvent;
 use tray_icon::menu::MenuEvent;
 use ui::state::AppearanceMode;
@@ -31,6 +33,18 @@ use ui::{Workbench, app, platform, theme};
 
 /// The log file is rotated (one previous file kept) once it passes this size.
 const LOG_ROTATE_BYTES: u64 = 1024 * 1024;
+
+/// How often the tray re-reads how many rules are failing, the same cadence
+/// as the window's refresh.
+const FAILING_REFRESH: Duration = Duration::from_secs(1);
+
+/// Asks a running Cronch to quit and waits for it to exit: the installer and
+/// the uninstaller run it before they replace or remove the executable.
+const QUIT_ARG: &str = "--quit";
+
+/// How long `--quit` waits. Quitting stops the jobs still running and closes
+/// their history rows, which can take a few seconds.
+const QUIT_WAIT: Duration = Duration::from_secs(20);
 
 /// The opened window and its workbench view, shared with the tray task so a
 /// tray click or a second launch can bring the window back.
@@ -112,33 +126,75 @@ fn init_logging(data_dir: &Path) {
         }
     }
     builder.init();
-    // Release builds abort on panic; record why before the process dies.
+    // Release builds abort on panic; record why before the process dies, and
+    // leave the marker the next start reports the crash from. A debug build
+    // can survive a panic on another thread, so it leaves no marker.
+    let marker = config::crash_marker_path(data_dir);
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         log::error!("panic: {info}");
+        if cfg!(panic = "abort") {
+            notify::mark_crash(&marker);
+        }
         default_hook(info);
     }));
+}
+
+/// Polls the single-instance lock until the running Cronch has released it,
+/// that is, until the process has exited. False when `timeout` runs out first.
+fn wait_for_exit(instance_id: &str, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Ok(probe) = single_instance::SingleInstance::new(instance_id)
+            && probe.is_single()
+        {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn main() -> Result<()> {
     let dirs = config::project_dirs()?;
     let data_dir = config::data_dir(&dirs)?;
     let minimized = std::env::args().any(|a| a == autostart::MINIMIZED_ARG);
+    let quit = std::env::args().any(|a| a == QUIT_ARG);
     let show_request = config::show_request_path(&data_dir);
+    let quit_request = config::quit_request_path(&data_dir);
 
     // Only one Cronch at a time. A second launch by the user asks the running
-    // instance to show its window (a duplicate login launch stays silent).
-    let instance = single_instance::SingleInstance::new(&config::single_instance_id(&data_dir))?;
+    // instance to show its window (a duplicate login launch stays silent);
+    // `--quit` asks it to quit and waits until it has.
+    let instance_id = config::single_instance_id(&data_dir);
+    let instance = single_instance::SingleInstance::new(&instance_id)?;
     if !instance.is_single() {
-        if !minimized {
+        if quit {
+            std::fs::write(&quit_request, b"")?;
+            drop(instance);
+            if !wait_for_exit(&instance_id, QUIT_WAIT) {
+                anyhow::bail!("Cronch did not quit within {}s", QUIT_WAIT.as_secs());
+            }
+        } else if !minimized {
             let _ = std::fs::write(&show_request, b"");
         }
         return Ok(());
     }
-    // A request left from before this instance started is stale.
+    if quit {
+        // Nothing is running, so there is nothing to quit.
+        return Ok(());
+    }
+    // Requests left from before this instance started are stale.
     let _ = std::fs::remove_file(&show_request);
+    let _ = std::fs::remove_file(&quit_request);
 
     init_logging(&data_dir);
+    let crashed = notify::take_crash(&config::crash_marker_path(&data_dir));
+    if let Some(at) = crashed {
+        log::warn!("the previous session crashed at {at}");
+    }
 
     let store = storage::Store::open(&config::db_path(&data_dir))?;
     // A previous quit/crash may have left runs open and rules stuck as
@@ -172,12 +228,36 @@ fn main() -> Result<()> {
     }
     let show_banner = first_run && config::AUTOSTART_ON_FIRST_RUN;
 
+    // A click on a notification arrives here with what it opens.
+    notify::register(&data_dir);
+    let (clicks_tx, clicks) = std::sync::mpsc::channel();
+    let notifier = notify::Notifier::new(clicks_tx);
+    if let Some(at) = crashed
+        && notify::enabled(&store)
+    {
+        notifier.show(
+            &notify::crash_message(&ui::format::fmt_datetime(at)),
+            notify::Opens::Window,
+        );
+    }
+
+    // The daily update check. It asks GitHub only while its switch in
+    // Settings is on, which is off until the user turns it on.
+    {
+        let store = store.clone();
+        let notifier = notifier.clone();
+        std::thread::Builder::new()
+            .name("cronch-updates".into())
+            .spawn(move || update::run_auto_checks(store, notifier))?;
+    }
+
     // Scheduler engine on its own thread with a tokio runtime.
     let (handle_tx, handle_rx) = std::sync::mpsc::channel();
     let engine_thread = {
         let store = store.clone();
         let catalog = catalog.clone();
         let base_env = base_env.clone();
+        let notifier = notifier.clone();
         std::thread::Builder::new()
             .name("cronch-engine".into())
             .spawn(move || {
@@ -186,7 +266,7 @@ fn main() -> Result<()> {
                     .build()
                     .expect("build tokio runtime");
                 rt.block_on(async move {
-                    let (handle, fut) = scheduler::create(store, catalog, base_env);
+                    let (handle, fut) = scheduler::create(store, catalog, base_env, notifier);
                     let _ = handle_tx.send(handle);
                     fut.await;
                 });
@@ -212,7 +292,9 @@ fn main() -> Result<()> {
     let ui_catalog = catalog.clone();
     let ui_dir = data_dir.clone();
     let tray_engine = engine.clone();
+    let tray_store = store.clone();
     let ui_request = show_request.clone();
+    let ui_quit_request = quit_request.clone();
 
     gpui_kit::application()
         .with_assets(AllAssets)
@@ -267,6 +349,8 @@ fn main() -> Result<()> {
                         ui_dir,
                         tray_ready,
                         show_banner,
+                        notifier,
+                        crashed,
                     )
                 })
             });
@@ -280,12 +364,16 @@ fn main() -> Result<()> {
             .detach();
 
             // Tray menu, tray clicks, a second launch asking for the window,
-            // and the macOS "reopen" Apple event, all polled on the main
-            // thread. The icon is only touched when the paused state flips.
+            // `cronch --quit`, a click on a notification and the macOS
+            // "reopen" Apple event, all polled on the main thread. The icon and its tooltip are
+            // only touched when the paused state or the failing count changes.
             let handle_slot = window_handle.clone();
             let request = ui_request;
+            let quit_request = ui_quit_request;
             cx.spawn(async move |cx: &mut AsyncApp| {
                 let mut started = false;
+                let mut failing = 0;
+                let mut failing_read = Instant::now() - FAILING_REFRESH;
                 loop {
                     cx.background_executor()
                         .timer(Duration::from_millis(150))
@@ -302,9 +390,19 @@ fn main() -> Result<()> {
                         log::info!("Cronch was opened again; showing the window");
                         show = true;
                     }
+                    let mut opens = notify::Opens::Window;
+                    while let Ok(target) = clicks.try_recv() {
+                        show = true;
+                        if target != notify::Opens::Window {
+                            opens = target;
+                        }
+                    }
                     let mut add = false;
                     let mut toggle = false;
-                    let mut quit = false;
+                    let mut quit = std::fs::remove_file(&quit_request).is_ok();
+                    if quit {
+                        log::info!("asked to quit by `cronch --quit`");
+                    }
                     if let Some(tray) = &tray {
                         while let Ok(event) = MenuEvent::receiver().try_recv() {
                             let id = event.id();
@@ -345,6 +443,18 @@ fn main() -> Result<()> {
                                 workbench.update(cx, |workbench, cx| {
                                     workbench.start_new_rule(window, cx)
                                 });
+                            } else {
+                                match opens {
+                                    notify::Opens::Window => {}
+                                    notify::Opens::Rule(id) => workbench
+                                        .update(cx, |workbench, cx| {
+                                            workbench.show_rule_runs(id, cx)
+                                        }),
+                                    notify::Opens::Settings => workbench
+                                        .update(cx, |workbench, cx| {
+                                            workbench.show_settings(window, cx)
+                                        }),
+                                }
                             }
                         });
                         if let Err(e) = result {
@@ -353,7 +463,14 @@ fn main() -> Result<()> {
                     }
 
                     if let Some(tray) = &tray {
-                        tray.set_paused(tray_engine.is_paused());
+                        if failing_read.elapsed() >= FAILING_REFRESH {
+                            failing_read = Instant::now();
+                            match tray_store.failing_rule_count() {
+                                Ok(n) => failing = n,
+                                Err(e) => log::warn!("cannot count failing rules: {e}"),
+                            }
+                        }
+                        tray.set_state(tray_engine.is_paused(), failing);
                     }
                     if quit {
                         cx.update(|cx| cx.quit());
@@ -374,8 +491,41 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LOG_ROTATE_BYTES, RotatingLog};
+    use super::{LOG_ROTATE_BYTES, RotatingLog, wait_for_exit};
     use std::io::Write;
+    use std::time::Duration;
+
+    /// A lock id of its own per test, so tests never meet a real Cronch.
+    fn test_instance_id(name: &str) -> String {
+        let id = format!("net.burakov.cronch-test-{name}-{}", std::process::id());
+        if cfg!(target_os = "macos") {
+            std::env::temp_dir().join(id).to_string_lossy().into_owned()
+        } else {
+            id
+        }
+    }
+
+    #[test]
+    fn quit_waits_until_the_running_instance_lets_go() {
+        let id = test_instance_id("exit");
+        let running = single_instance::SingleInstance::new(&id).unwrap();
+        assert!(running.is_single());
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(running);
+        });
+        assert!(wait_for_exit(&id, Duration::from_secs(5)));
+        releaser.join().unwrap();
+    }
+
+    #[test]
+    fn quit_gives_up_on_an_instance_that_stays() {
+        let id = test_instance_id("stays");
+        let running = single_instance::SingleInstance::new(&id).unwrap();
+        assert!(running.is_single());
+        assert!(!wait_for_exit(&id, Duration::from_millis(300)));
+        drop(running);
+    }
 
     #[test]
     fn log_file_rotates_while_running() {

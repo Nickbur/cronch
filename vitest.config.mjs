@@ -9,7 +9,7 @@ export default defineConfig({
         coverage: {
             enabled: true,
             provider: 'v8',
-            include: ['scripts/unslop-check.mjs'],
+            include: ['scripts/unslop-check.mjs', 'scripts/release.mjs'],
             reporter: ['text-summary'],
             // `build` fails below these.
             thresholds: {

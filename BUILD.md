@@ -243,7 +243,7 @@ runs brings the window back.
     `~/Library/Application Support/net.burakov.Cronch/cronch.log`.
 - `cargo build` produces a Unix executable, not a double-clickable `.app`
     bundle. That is enough to run Cronch. For a `.app` or `.dmg`, see
-    "Distributable packages" below.
+    "Packages and releases" below.
 
 ---
 
@@ -258,16 +258,57 @@ cargo test
 All tests should pass. They include an end-to-end test that runs a scheduled
 command and records the result.
 
-## Distributable packages (optional)
+## Packages and releases
 
 `cargo build --release` gives you a runnable binary, which is enough to use
-Cronch. For installers or bundles for other people (a Windows `.exe` or `.msi`,
-a macOS `.app` or `.dmg`), use a packaging tool such as
-[`cargo-bundle`](https://crates.io/crates/cargo-bundle) or
-[`cargo-dist`](https://crates.io/crates/cargo-dist). `Cargo.toml` already
-declares bundle metadata in `[package.metadata.bundle]` (name, bundle id,
-`assets/icon.icns`), which `cargo bundle` reads. Windows packaging is outside
-this guide.
+Cronch yourself. The installers people download are made with
+[cargo-packager](https://github.com/crabnebula-dev/cargo-packager) 0.11.8,
+configured in `[package.metadata.packager]` of `Cargo.toml`:
+
+```bash
+cargo install cargo-packager --version 0.11.8 --locked
+cargo build --release
+cargo packager --release --formats nsis      # Windows
+cargo packager --release --formats app,dmg   # macOS
+```
+
+The packages land in `target/packages`. Build first: packaging only wraps the
+binary that is already there, so it never replaces one that was signed.
+
+- **Windows:** a per-user installer, made from `packaging/windows/installer.nsi`
+    (cargo-packager's template with Cronch's changes, each marked `Cronch:`).
+    It installs into `%LOCALAPPDATA%\Programs\Cronch` without administrator
+    rights, asks a running Cronch to quit with `cronch --quit` before it
+    replaces files, and its uninstaller removes the launch-at-login entry and
+    the notification registration. A new cargo-packager version means comparing
+    its template with this one.
+- **macOS:** `Cronch.app` and a `.dmg`, signed with a Developer ID Application
+    certificate and notarized. Packaging for macOS needs that certificate,
+    `APPLE_CERTIFICATE` and `APPLE_CERTIFICATE_PASSWORD`, plus an App Store
+    Connect API key for notarization (`APPLE_API_KEY`, `APPLE_API_ISSUER`,
+    `APPLE_API_KEY_PATH`).
+
+### Releases
+
+Releases are built by GitHub Actions, not on a developer machine:
+
+1. Set the version in `Cargo.toml` (and `package.json`), commit, and push a tag
+    `vX.Y.Z` with the same number.
+2. `release.yml` builds the Windows installer and a portable ZIP, a signed and
+    notarized disk image for Apple Silicon and one for Intel, and update
+    archives signed with Cronch's update key. `scripts/release.mjs` adds
+    `latest.json` for the in-app updater and `SHA256SUMS.txt`. Everything goes
+    into a draft GitHub release.
+3. Publishing the draft runs `packages.yml`, which puts the version into the
+    Scoop bucket, the Homebrew tap and winget.
+
+Windows signing goes through [SignPath](https://signpath.org) (free for open
+source): every signing request waits for an approval in SignPath. Without its
+token the Windows installer is released unsigned. The secrets live in the
+repository's `release` environment.
+
+`ci.yml` runs `npm run build` on Windows and macOS for every push and pull
+request.
 
 ---
 

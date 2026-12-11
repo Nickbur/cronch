@@ -4,7 +4,8 @@
 //! pure function, so every validation rule is unit-tested without a window.
 
 use crate::model::{
-    EnvVar, MAX_TIMEOUT_SECS, OverlapPolicy, Rule, Schedule, ShellKind, parse_arg_template,
+    EnvVar, MAX_TIMEOUT_SECS, NotifyPolicy, OverlapPolicy, Rule, Schedule, ShellKind,
+    parse_arg_template,
 };
 use crate::shell::ShellCatalog;
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
@@ -171,6 +172,7 @@ pub struct EditorDraft {
     pub schedule: ScheduleDraft,
     pub catch_up: bool,
     pub overlap: OverlapPolicy,
+    pub notify: NotifyPolicy,
     /// Seconds as typed; validated when saving.
     pub timeout: String,
     pub working_dir: String,
@@ -194,6 +196,7 @@ impl EditorDraft {
             schedule: ScheduleDraft::default(),
             catch_up: true,
             overlap: OverlapPolicy::Skip,
+            notify: NotifyPolicy::OnFailure,
             timeout: crate::model::default_timeout_secs().to_string(),
             working_dir: String::new(),
             env: String::new(),
@@ -243,6 +246,7 @@ impl EditorDraft {
             schedule,
             catch_up: rule.catch_up,
             overlap: rule.overlap,
+            notify: rule.notify,
             timeout: rule.timeout_secs.to_string(),
             working_dir: rule.working_dir.clone().unwrap_or_default(),
             env: env_to_text(&rule.env),
@@ -362,6 +366,7 @@ impl EditorDraft {
         rule.schedule = schedule;
         rule.catch_up = self.catch_up;
         rule.overlap = self.overlap;
+        rule.notify = self.notify;
         let wd = self.working_dir.trim();
         rule.working_dir = if wd.is_empty() {
             None
@@ -408,6 +413,7 @@ mod tests {
         assert_eq!(rule.name, "Nightly backup");
         assert_eq!(rule.schedule, Schedule::Interval { seconds: 300 });
         assert_eq!(rule.timeout_secs, 300);
+        assert_eq!(rule.notify, NotifyPolicy::OnFailure);
         assert!(rule.enabled);
     }
 
@@ -594,6 +600,7 @@ mod tests {
         );
         rule.catch_up = false;
         rule.overlap = OverlapPolicy::Queue;
+        rule.notify = NotifyPolicy::EveryRun;
         rule.timeout_secs = 90;
         rule.working_dir = Some("C:\\work".into());
         rule.env = vec![EnvVar {
@@ -608,6 +615,7 @@ mod tests {
         assert_eq!(again.schedule, rule.schedule);
         assert_eq!(again.catch_up, rule.catch_up);
         assert_eq!(again.overlap, rule.overlap);
+        assert_eq!(again.notify, rule.notify);
         assert_eq!(again.timeout_secs, rule.timeout_secs);
         assert_eq!(again.working_dir, rule.working_dir);
         assert_eq!(again.env, rule.env);
