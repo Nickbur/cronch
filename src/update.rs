@@ -120,6 +120,7 @@ pub enum Install {
 }
 
 /// Whether `exe` sits directly in `dir`. Windows paths compare without case.
+#[cfg(any(windows, test))]
 fn exe_in_dir(exe: &Path, dir: &Path) -> bool {
     let Some(parent) = exe.parent() else {
         return false;

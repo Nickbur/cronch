@@ -183,7 +183,13 @@ pub fn split_command_line(line: &str) -> Result<Vec<String>, String> {
 
 /// `CommandLineToArgvW`-style word splitting. Compiled on every platform so its
 /// rules are unit-tested everywhere, but only Windows uses it at runtime.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(
+        dead_code,
+        reason = "only Windows splits command lines this way; the tests cover it on every platform"
+    )
+)]
 pub fn split_windows(line: &str) -> Result<Vec<String>, String> {
     let mut words = Vec::new();
     let mut cur = String::new();

@@ -133,7 +133,13 @@ fn resolve_program_args(rule: &Rule, catalog: &ShellCatalog) -> Result<(String, 
 
 /// True when `program` is the Windows command interpreter (`cmd` / `cmd.exe`,
 /// optionally with a directory, either slash style).
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(
+        dead_code,
+        reason = "only Windows runs cmd.exe; the tests cover it on every platform"
+    )
+)]
 fn is_cmd_exe(program: &str) -> bool {
     let name = program.rsplit(['\\', '/']).next().unwrap_or(program);
     name.eq_ignore_ascii_case("cmd.exe") || name.eq_ignore_ascii_case("cmd")

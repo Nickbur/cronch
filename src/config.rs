@@ -91,6 +91,7 @@ pub fn crash_marker_path(data_dir: &Path) -> PathBuf {
 
 /// The icon Windows shows on Cronch's toasts. Its registration has to point at
 /// a file, so the embedded icon is written out here.
+#[cfg(windows)]
 pub fn notification_icon_path(data_dir: &Path) -> PathBuf {
     data_dir.join("notification-icon.png")
 }
