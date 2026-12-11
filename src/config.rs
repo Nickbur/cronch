@@ -22,6 +22,13 @@ const SINGLE_INSTANCE_ID: &str = "net.burakov.cronch.instance";
 #[cfg(debug_assertions)]
 const SINGLE_INSTANCE_ID: &str = "net.burakov.cronch-dev.instance";
 
+/// The app id notifications are sent under: the Windows AppUserModelID that
+/// names and brands a toast, and the macOS bundle id (`Cargo.toml`).
+#[cfg(not(debug_assertions))]
+pub const NOTIFICATION_APP_ID: &str = "net.burakov.Cronch";
+#[cfg(debug_assertions)]
+pub const NOTIFICATION_APP_ID: &str = "net.burakov.Cronch-Dev";
+
 /// Whether the first run turns on launch-at-login. Release builds only: a dev
 /// build must never register itself as a login item on its own.
 pub const AUTOSTART_ON_FIRST_RUN: bool = !cfg!(debug_assertions);
@@ -68,6 +75,18 @@ pub fn log_path(data_dir: &Path) -> PathBuf {
 /// window.
 pub fn show_request_path(data_dir: &Path) -> PathBuf {
     data_dir.join("show-window.request")
+}
+
+/// Left by the panic hook just before a crash ends the process; the next start
+/// reads it to tell the user Cronch stopped and when.
+pub fn crash_marker_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("crash.marker")
+}
+
+/// The icon Windows shows on Cronch's toasts. Its registration has to point at
+/// a file, so the embedded icon is written out here.
+pub fn notification_icon_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("notification-icon.png")
 }
 
 /// The current user's home directory. Falls back to `USERPROFILE`, then `HOME`,

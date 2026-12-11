@@ -15,6 +15,7 @@
 use crate::envres::BaseEnv;
 use crate::executor::{self, Outcome, StopSignals};
 use crate::model::{LastStatus, OverlapPolicy, Rule, Schedule, add_secs, next_interval_tick};
+use crate::notify::{self, Notifier};
 use crate::shell::ShellCatalog;
 use crate::storage::Store;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -164,6 +165,7 @@ struct Engine {
     /// Last time history retention was applied (the engine prunes at most once
     /// a day, so a long-running app does not grow history unbounded).
     last_prune: Instant,
+    notifier: Notifier,
 }
 
 impl Engine {
@@ -480,6 +482,7 @@ impl Engine {
             &outcome.stdout,
             &outcome.stderr,
         );
+        self.notify_finished(rule_id, run_id, status, &outcome);
         let still_running = self.decrement_running(&rule_id);
         if !still_running {
             let _ = self.store.set_result(rule_id, outcome.exit_code, status);
@@ -524,6 +527,27 @@ impl Engine {
                     .unwrap_or("?"),
                 self.running.get(&rule_id).copied().unwrap_or(0)
             );
+        }
+    }
+
+    /// Tell the user about a finished run, as the rule's notify setting and
+    /// the Settings switch allow. Each run of a parallel rule counts.
+    fn notify_finished(&self, rule_id: Uuid, run_id: i64, status: LastStatus, outcome: &Outcome) {
+        let Some(rule) = self.rules.get(&rule_id) else {
+            return;
+        };
+        if !notify::enabled(&self.store) {
+            return;
+        }
+        let failed_before = self
+            .store
+            .failed_before(rule_id, run_id)
+            .unwrap_or_else(|e| {
+                log::warn!("cannot read the previous run of '{}': {e}", rule.name);
+                None
+            });
+        if let Some(message) = notify::run_message(rule, failed_before, status, outcome) {
+            self.notifier.show(&message, Some(rule_id));
         }
     }
 
@@ -734,6 +758,7 @@ pub fn create(
     store: Store,
     catalog: Arc<ShellCatalog>,
     base_env: Arc<BaseEnv>,
+    notifier: Notifier,
 ) -> (EngineHandle, impl std::future::Future<Output = ()>) {
     let (ctrl_tx, ctrl_rx) = mpsc::channel(128);
     let (jobdone_tx, jobdone_rx) = mpsc::channel(128);
@@ -754,6 +779,7 @@ pub fn create(
         jobdone_tx,
         shutdown_tx: shutdown_tx.clone(),
         last_prune: Instant::now(),
+        notifier,
     };
     let handle = EngineHandle {
         tx: ctrl_tx,
@@ -779,15 +805,60 @@ mod tests {
         "echo hi"
     };
 
+    const FAIL_CMD: &str = if cfg!(windows) {
+        "cmd /C exit 3"
+    } else {
+        "sh -c 'exit 3'"
+    };
+
+    type Shown = Arc<std::sync::Mutex<Vec<notify::Message>>>;
+
     /// Start an engine over `store`; returns its handle and loop task.
     fn start(store: &Store) -> (EngineHandle, tokio::task::JoinHandle<()>) {
+        let (handle, jh, _) = start_recording(store);
+        (handle, jh)
+    }
+
+    /// [`start`], also returning the notifications the engine shows.
+    fn start_recording(store: &Store) -> (EngineHandle, tokio::task::JoinHandle<()>, Shown) {
         let env = BaseEnv::resolve();
+        let (notifier, shown) = Notifier::recording();
         let (handle, fut) = create(
             store.clone(),
             Arc::new(ShellCatalog::detect(&env)),
             Arc::new(env),
+            notifier,
         );
-        (handle, tokio::spawn(fut))
+        (handle, tokio::spawn(fut), shown)
+    }
+
+    /// Wait until `rule_id` has `n` finished runs, then a little longer, so a
+    /// notification the last one caused has been recorded.
+    async fn wait_for_finished(store: &Store, rule_id: Uuid, n: usize) {
+        let mut waited = StdDuration::ZERO;
+        let finished = || {
+            store
+                .list_runs(rule_id, 10)
+                .unwrap()
+                .iter()
+                .filter(|r| r.finished_at.is_some())
+                .count()
+        };
+        while finished() < n {
+            assert!(waited < StdDuration::from_secs(5), "run never finished");
+            tokio::time::sleep(StdDuration::from_millis(50)).await;
+            waited += StdDuration::from_millis(50);
+        }
+        tokio::time::sleep(StdDuration::from_millis(200)).await;
+    }
+
+    fn titles(shown: &Shown) -> Vec<String> {
+        shown
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|m| m.title.clone())
+            .collect()
     }
 
     async fn stop(handle: EngineHandle, jh: tokio::task::JoinHandle<()>) {
@@ -841,6 +912,48 @@ mod tests {
             runs.iter().any(|r| r.success),
             "expected at least one successful run"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failure_and_the_recovery_notify_once_each() {
+        let store = Store::open_in_memory().unwrap();
+        let mut rule = rule(FAIL_CMD, Schedule::Interval { seconds: 3600 });
+        store.upsert_rule(&rule).unwrap();
+
+        let (handle, jh, shown) = start_recording(&store);
+        handle.run_now(rule.id);
+        wait_for_finished(&store, rule.id, 1).await;
+        assert_eq!(titles(&shown), ["t failed"]);
+
+        handle.run_now(rule.id);
+        wait_for_finished(&store, rule.id, 2).await;
+        assert_eq!(
+            titles(&shown),
+            ["t failed"],
+            "a repeated failure stays quiet"
+        );
+
+        rule.command = ECHO_CMD.into();
+        store.upsert_rule(&rule).unwrap();
+        handle.run_now(rule.id);
+        wait_for_finished(&store, rule.id, 3).await;
+        stop(handle, jh).await;
+        assert_eq!(titles(&shown), ["t failed", "t works again"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_settings_switch_silences_every_rule() {
+        let store = Store::open_in_memory().unwrap();
+        store.setting_set(notify::ENABLED_SETTING, "0").unwrap();
+        let mut rule = rule(FAIL_CMD, Schedule::Interval { seconds: 3600 });
+        rule.notify = crate::model::NotifyPolicy::EveryRun;
+        store.upsert_rule(&rule).unwrap();
+
+        let (handle, jh, shown) = start_recording(&store);
+        handle.run_now(rule.id);
+        wait_for_finished(&store, rule.id, 1).await;
+        stop(handle, jh).await;
+        assert!(titles(&shown).is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

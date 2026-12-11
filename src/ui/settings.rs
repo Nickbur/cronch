@@ -1,4 +1,5 @@
-//! The Settings view: appearance, startup, history retention, rules I/O, about.
+//! The Settings view: appearance, startup, notifications, history retention,
+//! rules I/O, about.
 
 use super::Workbench;
 use super::format::{counted, parse_count};
@@ -8,6 +9,7 @@ use super::theme::{self, RADIUS_CONTROL};
 use super::widgets::{divider, section_title, segment, setting_row};
 use crate::autostart;
 use crate::model::{LastStatus, Rule};
+use crate::notify;
 use crate::scheduler::EngineHandle;
 use crate::storage::Store;
 use gpui_kit::assets::IconName;
@@ -124,6 +126,27 @@ impl Workbench {
                     .checked(self.autostart)
                     .small()
                     .on_change(cx.listener(|this, on, _, cx| this.set_autostart(*on, cx))),
+                theme,
+            ))
+            .child(divider(theme))
+            .child(section_title("Notifications", theme))
+            .child(setting_row(
+                "Show notifications",
+                "Each rule picks when it notifies you, under Advanced in the editor. Off silences every rule.",
+                Switch::new("notifications")
+                    .checked(self.notifications)
+                    .small()
+                    .on_change(cx.listener(|this, on, _, cx| this.set_notifications(*on, cx))),
+                theme,
+            ))
+            .child(setting_row(
+                "Test",
+                "Shows a notification now, so you can see whether your system lets Cronch's notifications through.",
+                Button::new("test-notification")
+                    .label("Send a test notification")
+                    .icon(IconName::Bell)
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| this.send_test_notification(cx))),
                 theme,
             ))
             .child(divider(theme))
@@ -326,6 +349,37 @@ impl Workbench {
         cx.notify();
     }
 
+    fn set_notifications(&mut self, on: bool, cx: &mut Context<Self>) {
+        let status = match self
+            .store
+            .setting_set(notify::ENABLED_SETTING, if on { "1" } else { "0" })
+        {
+            Ok(()) => {
+                self.notifications = on;
+                StatusLine::info(if on {
+                    "Notifications are on."
+                } else {
+                    "Notifications are off for every rule."
+                })
+            }
+            Err(e) => {
+                log::warn!("cannot save the notifications setting: {e}");
+                StatusLine::error(format!("Couldn't save the setting: {e}"))
+            }
+        };
+        self.notice = Some(Notice::new(status.text.trim_end_matches('.')));
+        self.settings_status = Some(status);
+        cx.notify();
+    }
+
+    fn send_test_notification(&mut self, cx: &mut Context<Self>) {
+        self.notifier.show(&test_message(), None);
+        self.settings_status = Some(StatusLine::info(
+            "Test notification sent. If it didn't appear, check the notification settings of your system.",
+        ));
+        cx.notify();
+    }
+
     fn apply_retention(&mut self, cx: &mut Context<Self>) {
         let raw = self.retention.read(cx).value().to_string();
         let days = match parse_count(&raw, "History retention") {
@@ -418,6 +472,14 @@ impl Workbench {
 }
 
 /// Write every rule to `path`, returning the status line for the UI.
+/// What Settings' test button shows: the shape of a rule's notification.
+fn test_message() -> notify::Message {
+    notify::Message {
+        title: "Cronch test notification".into(),
+        body: "A rule's notification looks like this: its name and how the run went.".into(),
+    }
+}
+
 fn write_rules_file(store: &Store, path: &Path) -> StatusLine {
     let written = store
         .list_rules()

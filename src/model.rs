@@ -267,6 +267,34 @@ impl OverlapPolicy {
     }
 }
 
+/// When a rule shows a desktop notification about its runs.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum NotifyPolicy {
+    /// The first failure after a success (or with no earlier run), and the
+    /// first success after a failure. A rule that keeps failing stays quiet.
+    #[default]
+    OnFailure,
+    EveryRun,
+    Off,
+}
+
+impl NotifyPolicy {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            NotifyPolicy::OnFailure => "OnFailure",
+            NotifyPolicy::EveryRun => "EveryRun",
+            NotifyPolicy::Off => "Off",
+        }
+    }
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "EveryRun" => NotifyPolicy::EveryRun,
+            "Off" => NotifyPolicy::Off,
+            _ => NotifyPolicy::OnFailure,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum LastStatus {
     #[default]
@@ -344,6 +372,8 @@ pub struct Rule {
     /// Kill the job after this many seconds; 0 = no limit.
     #[serde(default = "legacy_timeout_secs")]
     pub timeout_secs: i64,
+    #[serde(default)]
+    pub notify: NotifyPolicy,
 
     // Runtime state (persisted).
     #[serde(default)]
@@ -371,6 +401,7 @@ impl Rule {
             env: Vec::new(),
             created_at: Utc::now(),
             timeout_secs: default_timeout_secs(),
+            notify: NotifyPolicy::OnFailure,
             last_run: None,
             next_run: None,
             last_exit_code: None,
@@ -629,6 +660,42 @@ mod tests {
         v.as_object_mut().unwrap().remove("timeout_secs");
         let r: Rule = serde_json::from_value(v).unwrap();
         assert_eq!(r.timeout_secs, 0, "pre-timeout rules must stay unbounded");
+    }
+
+    #[test]
+    fn imported_rule_without_notify_reports_failures() {
+        let mut v = serde_json::to_value(Rule::new(
+            "n".into(),
+            "echo hi".into(),
+            ShellKind::Direct,
+            Schedule::Interval { seconds: 5 },
+        ))
+        .unwrap();
+        assert_eq!(v["notify"], "OnFailure");
+        v.as_object_mut().unwrap().remove("notify");
+        let r: Rule = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(r.notify, NotifyPolicy::OnFailure);
+
+        v["notify"] = "Sometimes".into();
+        assert!(
+            serde_json::from_value::<Rule>(v).is_err(),
+            "an unknown setting rejects the file, as an unknown overlap does"
+        );
+    }
+
+    #[test]
+    fn notify_policy_roundtrips_through_its_stored_name() {
+        for policy in [
+            NotifyPolicy::OnFailure,
+            NotifyPolicy::EveryRun,
+            NotifyPolicy::Off,
+        ] {
+            assert_eq!(NotifyPolicy::from_str_lossy(policy.as_str()), policy);
+        }
+        assert_eq!(
+            NotifyPolicy::from_str_lossy("garbage"),
+            NotifyPolicy::OnFailure
+        );
     }
 
     #[test]

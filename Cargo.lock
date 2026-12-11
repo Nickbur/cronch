@@ -1314,6 +1314,7 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "mac-notification-sys",
  "objc2 0.6.4",
  "raw-window-handle",
  "rfd",
@@ -1322,10 +1323,12 @@ dependencies = [
  "serde_json",
  "shell-words",
  "single-instance",
+ "tauri-winrt-notification",
  "tokio",
  "tray-icon",
  "uuid",
  "windows-sys 0.61.2",
+ "winreg",
  "winresource",
 ]
 

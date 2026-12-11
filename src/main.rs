@@ -6,6 +6,7 @@ mod envres;
 mod executor;
 mod icon;
 mod model;
+mod notify;
 mod reopen;
 mod scheduler;
 mod shell;
@@ -23,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tray_icon::TrayIconEvent;
 use tray_icon::menu::MenuEvent;
 use ui::state::AppearanceMode;
@@ -31,6 +32,10 @@ use ui::{Workbench, app, platform, theme};
 
 /// The log file is rotated (one previous file kept) once it passes this size.
 const LOG_ROTATE_BYTES: u64 = 1024 * 1024;
+
+/// How often the tray re-reads how many rules are failing, the same cadence
+/// as the window's refresh.
+const FAILING_REFRESH: Duration = Duration::from_secs(1);
 
 /// The opened window and its workbench view, shared with the tray task so a
 /// tray click or a second launch can bring the window back.
@@ -112,10 +117,16 @@ fn init_logging(data_dir: &Path) {
         }
     }
     builder.init();
-    // Release builds abort on panic; record why before the process dies.
+    // Release builds abort on panic; record why before the process dies, and
+    // leave the marker the next start reports the crash from. A debug build
+    // can survive a panic on another thread, so it leaves no marker.
+    let marker = config::crash_marker_path(data_dir);
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         log::error!("panic: {info}");
+        if cfg!(panic = "abort") {
+            notify::mark_crash(&marker);
+        }
         default_hook(info);
     }));
 }
@@ -139,6 +150,10 @@ fn main() -> Result<()> {
     let _ = std::fs::remove_file(&show_request);
 
     init_logging(&data_dir);
+    let crashed = notify::take_crash(&config::crash_marker_path(&data_dir));
+    if let Some(at) = crashed {
+        log::warn!("the previous session crashed at {at}");
+    }
 
     let store = storage::Store::open(&config::db_path(&data_dir))?;
     // A previous quit/crash may have left runs open and rules stuck as
@@ -172,12 +187,23 @@ fn main() -> Result<()> {
     }
     let show_banner = first_run && config::AUTOSTART_ON_FIRST_RUN;
 
+    // A click on a notification arrives here with its rule, for the window.
+    notify::register(&data_dir);
+    let (clicks_tx, clicks) = std::sync::mpsc::channel();
+    let notifier = notify::Notifier::new(clicks_tx);
+    if let Some(at) = crashed
+        && notify::enabled(&store)
+    {
+        notifier.show(&notify::crash_message(&ui::format::fmt_datetime(at)), None);
+    }
+
     // Scheduler engine on its own thread with a tokio runtime.
     let (handle_tx, handle_rx) = std::sync::mpsc::channel();
     let engine_thread = {
         let store = store.clone();
         let catalog = catalog.clone();
         let base_env = base_env.clone();
+        let notifier = notifier.clone();
         std::thread::Builder::new()
             .name("cronch-engine".into())
             .spawn(move || {
@@ -186,7 +212,7 @@ fn main() -> Result<()> {
                     .build()
                     .expect("build tokio runtime");
                 rt.block_on(async move {
-                    let (handle, fut) = scheduler::create(store, catalog, base_env);
+                    let (handle, fut) = scheduler::create(store, catalog, base_env, notifier);
                     let _ = handle_tx.send(handle);
                     fut.await;
                 });
@@ -212,6 +238,7 @@ fn main() -> Result<()> {
     let ui_catalog = catalog.clone();
     let ui_dir = data_dir.clone();
     let tray_engine = engine.clone();
+    let tray_store = store.clone();
     let ui_request = show_request.clone();
 
     gpui_kit::application()
@@ -267,6 +294,8 @@ fn main() -> Result<()> {
                         ui_dir,
                         tray_ready,
                         show_banner,
+                        notifier,
+                        crashed,
                     )
                 })
             });
@@ -280,12 +309,15 @@ fn main() -> Result<()> {
             .detach();
 
             // Tray menu, tray clicks, a second launch asking for the window,
-            // and the macOS "reopen" Apple event, all polled on the main
-            // thread. The icon is only touched when the paused state flips.
+            // a click on a notification and the macOS "reopen" Apple event,
+            // all polled on the main thread. The icon and its tooltip are
+            // only touched when the paused state or the failing count changes.
             let handle_slot = window_handle.clone();
             let request = ui_request;
             cx.spawn(async move |cx: &mut AsyncApp| {
                 let mut started = false;
+                let mut failing = 0;
+                let mut failing_read = Instant::now() - FAILING_REFRESH;
                 loop {
                     cx.background_executor()
                         .timer(Duration::from_millis(150))
@@ -301,6 +333,11 @@ fn main() -> Result<()> {
                     if reopen::take_request() {
                         log::info!("Cronch was opened again; showing the window");
                         show = true;
+                    }
+                    let mut open_rule = None;
+                    while let Ok(rule) = clicks.try_recv() {
+                        show = true;
+                        open_rule = rule.or(open_rule);
                     }
                     let mut add = false;
                     let mut toggle = false;
@@ -345,6 +382,9 @@ fn main() -> Result<()> {
                                 workbench.update(cx, |workbench, cx| {
                                     workbench.start_new_rule(window, cx)
                                 });
+                            } else if let Some(id) = open_rule {
+                                workbench
+                                    .update(cx, |workbench, cx| workbench.show_rule_runs(id, cx));
                             }
                         });
                         if let Err(e) = result {
@@ -353,7 +393,14 @@ fn main() -> Result<()> {
                     }
 
                     if let Some(tray) = &tray {
-                        tray.set_paused(tray_engine.is_paused());
+                        if failing_read.elapsed() >= FAILING_REFRESH {
+                            failing_read = Instant::now();
+                            match tray_store.failing_rule_count() {
+                                Ok(n) => failing = n,
+                                Err(e) => log::warn!("cannot count failing rules: {e}"),
+                            }
+                        }
+                        tray.set_state(tray_engine.is_paused(), failing);
                     }
                     if quit {
                         cx.update(|cx| cx.quit());

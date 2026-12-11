@@ -15,9 +15,11 @@ pub mod theme;
 pub mod widgets;
 
 use crate::model::{Rule, RunRecord};
+use crate::notify::Notifier;
 use crate::scheduler::EngineHandle;
 use crate::shell::ShellCatalog;
 use crate::storage::{RecentRun, Store};
+use chrono::{DateTime, Utc};
 use editor::EditorDraft;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{Entity, FocusHandle};
@@ -80,6 +82,11 @@ pub struct Workbench {
     pub(crate) autostart: bool,
     pub(crate) first_run: bool,
     pub(crate) settings_status: Option<StatusLine>,
+    pub(crate) notifier: Notifier,
+    /// The Settings switch for every rule's notifications.
+    pub(crate) notifications: bool,
+    /// When the previous session crashed, until the notice is dismissed.
+    pub(crate) crash: Option<DateTime<Utc>>,
 
     /// Content fingerprints, so a list is only redrawn when it really changed.
     pub(crate) rules_sig: u64,

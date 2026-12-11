@@ -5,9 +5,11 @@ use super::format::counted;
 use super::platform;
 use super::state::{AppearanceMode, InspectorTab, Notice, View};
 use super::theme::{self, RADIUS_CONTROL};
+use crate::notify::{self, Notifier};
 use crate::scheduler::EngineHandle;
 use crate::shell::ShellCatalog;
 use crate::storage::Store;
+use chrono::{DateTime, Utc};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
@@ -64,6 +66,8 @@ impl Workbench {
         data_dir: PathBuf,
         tray_ready: Arc<AtomicBool>,
         first_run: bool,
+        notifier: Notifier,
+        crash: Option<DateTime<Utc>>,
     ) -> Self {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search rules by name, command or status")
@@ -130,6 +134,7 @@ impl Workbench {
             }
         });
 
+        let notifications = notify::enabled(&store);
         let mut this = Self {
             store,
             engine,
@@ -171,6 +176,9 @@ impl Workbench {
             autostart: crate::autostart::is_enabled(),
             first_run,
             settings_status: None,
+            notifications,
+            notifier,
+            crash,
         };
         this.paused = this.engine.is_paused();
 

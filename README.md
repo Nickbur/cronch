@@ -62,6 +62,7 @@ Cronch follows the system theme. Settings can pin it to light or dark.
 - Gives each rule its own environment variables and working directory, on top of your login environment, so a command finds the same tools it finds in your terminal.
 - Runs a rule by hand with Run now, without touching its schedule.
 - Keeps run history for as many days as you set, or forever.
+- Notifies you when a rule starts failing and when it works again, after every run, or never, as each rule says. A red dot on the tray icon shows that a rule is failing.
 - Exports every rule to a JSON file and imports it on another computer. An import never overwrites a rule: one that already exists comes in as a copy.
 - Starts at login, hides to the tray when you close the window, and runs as a single instance.
 
