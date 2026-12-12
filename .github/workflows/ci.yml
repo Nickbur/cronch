@@ -26,6 +26,9 @@ jobs:
             matrix:
                 os: [windows-latest, macos-latest]
         runs-on: ${{ matrix.os }}
+        defaults:
+            run:
+                shell: bash
         steps:
             - uses: actions/checkout@v7
 
