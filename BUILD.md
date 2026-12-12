@@ -52,6 +52,7 @@ npm run serve            # build and run the app (cargo run)
 npm run fix              # Prettier, cargo fmt, cargo clippy --fix
 npm run build            # the full check, listed below
 npm run re-install-deps  # clean rebuild (cargo clean && cargo build)
+npm run license-check    # regenerate THIRD-PARTY-NOTICES (cargo-about)
 ```
 
 `npm run build` runs these steps in order and stops at the first failure:
@@ -60,9 +61,24 @@ npm run re-install-deps  # clean rebuild (cargo clean && cargo build)
 2. `node scripts/unslop-check.mjs`, the copy check
 3. `cargo fmt --all --check`
 4. `cargo clippy --all-targets -- -D warnings`
-5. `vitest run`, the tests of the copy check
-6. `cargo test --release`
-7. `cargo build --release`
+5. `cargo deny check licenses bans sources`, the dependency policy in `deny.toml`
+6. `vitest run`, the tests of the copy check
+7. `cargo test --release`
+8. `cargo build --release`
+
+Steps 5 and `license-check` need two cargo tools, installed once:
+
+```bash
+cargo install cargo-deny --locked
+cargo install cargo-about --locked --features cli
+```
+
+`deny.toml` allows only permissive licences (plus MPL-2.0 for crates used
+unmodified): a dependency under any other licence fails the build. After a
+dependency change, run `npm run license-check` and commit the new
+`THIRD-PARTY-NOTICES`: it holds the licence texts of every crate compiled
+into Cronch, ships in every package and is linked from Settings. `about.toml`
+must accept the same licences as `deny.toml`.
 
 The copy check fails the build on characters people don't type on a keyboard
 (em dashes, curly quotes, emoji) in the source, `README.md`, `BUILD.md` and
@@ -277,7 +293,9 @@ cargo packager --release --formats app,dmg   # macOS
 ```
 
 The packages land in `target/packages`. Build first: packaging only wraps the
-binary that is already there, so it never replaces one that was signed.
+binary that is already there, so it never replaces one that was signed. Every
+package, and the portable ZIP, carries `THIRD-PARTY-NOTICES` next to the
+binary (`resources` in `Cargo.toml`).
 
 - **Windows:** a per-user installer, made from `packaging/windows/installer.nsi`
     (cargo-packager's template with Cronch's changes, each marked `Cronch:`).

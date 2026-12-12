@@ -16,3 +16,6 @@ package-lock.json
 *.md
 *.mdx
 
+# Text templates whose whitespace is output (cargo-about: about.hbs -> THIRD-PARTY-NOTICES)
+*.hbs
+

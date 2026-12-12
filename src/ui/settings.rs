@@ -25,6 +25,16 @@ use std::path::Path;
 /// Cronch's user guide.
 const DOCS_URL: &str = "https://docs.burakov.net/cronch";
 
+/// The third-party notices of this exact version: the file ships with every
+/// package too, but a link works for the portable and development builds alike.
+fn notices_url() -> String {
+    format!(
+        "{}/blob/v{}/THIRD-PARTY-NOTICES",
+        env!("CARGO_PKG_REPOSITORY"),
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 impl Workbench {
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.view = super::state::View::Settings;
@@ -264,6 +274,13 @@ impl Workbench {
                             .icon(IconName::BookOpen)
                             .small()
                             .on_click(|_, _, _| platform::open_url(DOCS_URL)),
+                    )
+                    .child(
+                        Button::new("open-notices")
+                            .label("Open-source licenses")
+                            .small()
+                            .ghost()
+                            .on_click(|_, _, _| platform::open_url(&notices_url())),
                     )
                     .child(
                         Button::new("quit-app")
@@ -745,6 +762,17 @@ mod tests {
     #[test]
     fn docs_url_is_the_project_guide() {
         assert_eq!(super::DOCS_URL, "https://docs.burakov.net/cronch");
+    }
+
+    #[test]
+    fn notices_url_points_at_this_versions_file() {
+        assert_eq!(
+            super::notices_url(),
+            format!(
+                "https://github.com/Nickbur/cronch/blob/v{}/THIRD-PARTY-NOTICES",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
     }
 
     #[test]

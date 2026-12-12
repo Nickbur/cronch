@@ -25,6 +25,9 @@ category = "Utility"
 out-dir = "target/packages"
 icons = ["assets/icon.png", "assets/icon.ico", "assets/icon.icns"]
 binaries = [{ path = "cronch", main = true }]
+# The notices of the third-party crates compiled into the binary ship with
+# every package (`npm run license-check` regenerates the file).
+resources = ["THIRD-PARTY-NOTICES"]
 
 # Installs into %LOCALAPPDATA%\Programs\Cronch without asking for
 # administrator rights. The template adds `cronch --quit` before files are

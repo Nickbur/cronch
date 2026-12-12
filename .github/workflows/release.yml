@@ -118,7 +118,7 @@ jobs:
 
             - name: Portable ZIP
               shell: pwsh
-              run: Compress-Archive -Path target/release/cronch.exe, LICENSE-MIT, LICENSE-APACHE -DestinationPath dist/Cronch-win-x64-portable.zip
+              run: Compress-Archive -Path target/release/cronch.exe, LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-NOTICES -DestinationPath dist/Cronch-win-x64-portable.zip
 
             # The in-app updater only installs a download whose signature
             # matches the key built into Cronch (src/update.rs).
