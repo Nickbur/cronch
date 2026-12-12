@@ -5,6 +5,7 @@ use super::Workbench;
 use super::editor::{self, IntervalUnit, ScheduleMode, ShellChoice};
 use super::format::{
     fmt_datetime, fmt_duration, fmt_short, fmt_stamp, fmt_until, run_status, shortcut, status_word,
+    tray_area,
 };
 use super::platform;
 use super::state::{InspectorTab, Notice, View, filter_rules, rule_status_word, shell_missing};
@@ -76,13 +77,17 @@ fn notify_label(policy: NotifyPolicy) -> &'static str {
     }
 }
 
-fn notify_hint(policy: NotifyPolicy) -> &'static str {
+fn notify_hint(policy: NotifyPolicy) -> String {
     match policy {
         NotifyPolicy::OnFailure => {
             "When a run fails or times out, and when the rule works again. Failures in a row notify once."
+                .into()
         }
-        NotifyPolicy::EveryRun => "After every run, with how it went.",
-        NotifyPolicy::Off => "Never. A failing rule still marks the tray icon.",
+        NotifyPolicy::EveryRun => "After every run, with how it went.".into(),
+        NotifyPolicy::Off => format!(
+            "Never. A failing rule still marks the {} icon.",
+            tray_area()
+        ),
     }
 }
 
@@ -458,12 +463,15 @@ impl Workbench {
             let (title, body) = if self.rules.is_empty() {
                 (
                     "No rules yet",
-                    "Create a rule to run a command on a schedule. It keeps running in the tray.",
+                    format!(
+                        "Create a rule to run a command on a schedule. It keeps running in the {}.",
+                        tray_area()
+                    ),
                 )
             } else {
                 (
                     "Nothing selected",
-                    "Pick a rule on the left to inspect it, or create a new one.",
+                    "Pick a rule on the left to inspect it, or create a new one.".to_string(),
                 )
             };
             return empty(
@@ -1404,11 +1412,11 @@ impl Workbench {
     }
 
     /// What a notify setting does, or that the Settings switch silences it.
-    fn notify_hint_text(&self, policy: NotifyPolicy) -> &'static str {
+    fn notify_hint_text(&self, policy: NotifyPolicy) -> String {
         if self.notifications || policy == NotifyPolicy::Off {
             notify_hint(policy)
         } else {
-            "Notifications are off for every rule in Settings."
+            "Notifications are off for every rule in Settings.".into()
         }
     }
 
@@ -1846,8 +1854,8 @@ fn warning_box(icon: IconName, color: Hsla, title: &str, body: &str, theme: &The
 
 #[cfg(test)]
 mod tests {
-    use super::{OVERLAP_POLICIES, fmt_timeout, overlap_hint};
-    use crate::model::{LastStatus, OverlapPolicy};
+    use super::{OVERLAP_POLICIES, fmt_timeout, notify_hint, overlap_hint};
+    use crate::model::{LastStatus, NotifyPolicy, OverlapPolicy};
     use crate::ui::format::{Tone, status_tone};
 
     #[test]
@@ -1864,6 +1872,13 @@ mod tests {
             "7 days",
             "the editor's maximum reads naturally"
         );
+    }
+
+    #[test]
+    fn the_off_hint_names_the_platforms_place_for_the_icon() {
+        let hint = notify_hint(NotifyPolicy::Off);
+        assert_eq!(hint.contains("menu bar"), cfg!(target_os = "macos"));
+        assert_eq!(hint.contains("tray"), !cfg!(target_os = "macos"));
     }
 
     #[test]

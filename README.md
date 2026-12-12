@@ -5,7 +5,7 @@
 <h1 align="center">Cronch</h1>
 
 <p align="center">
-  A desktop task scheduler for Windows and macOS that lives in the system tray.<br>
+  A desktop task scheduler that lives in the system tray on Windows and the menu bar on macOS.<br>
   It runs your commands on an interval, a cron expression or once, and keeps the output of every run.
 </p>
 
@@ -22,7 +22,7 @@
 
 Every computer can schedule things. Windows has Task Scheduler, macOS has launchd, Unix has cron. They are reliable, and they are built for administrators: an XML task, a plist file, a line in a crontab. None of them shows at a glance what is scheduled, what ran last night and why it failed.
 
-I kept wanting to run a small script every morning or a backup every night, and scheduling it took more effort than writing it. So I built the tool I wanted: one window with my rules, the next and last run of each, and the output of every run. It sits in the tray and starts with the computer.
+I kept wanting to run a small script every morning or a backup every night, and scheduling it took more effort than writing it. So I built the tool I wanted: one window with my rules, the next and last run of each, and the output of every run. It sits in the tray (the menu bar on a Mac) and starts with the computer.
 
 Cronch is free and open source, under MIT or Apache-2.0. It has no account and no cloud.
 
@@ -62,14 +62,14 @@ Cronch follows the system theme. Settings can pin it to light or dark.
 - Gives each rule its own environment variables and working directory, on top of your login environment, so a command finds the same tools it finds in your terminal.
 - Runs a rule by hand with Run now, without touching its schedule.
 - Keeps run history for as many days as you set, or forever.
-- Notifies you when a rule starts failing and when it works again, after every run, or never, as each rule says. A red dot on the tray icon shows that a rule is failing.
+- Notifies you when a rule starts failing and when it works again, after every run, or never, as each rule says. A red dot on its icon in the tray or menu bar shows that a rule is failing.
 - Exports every rule to a JSON file and imports it on another computer. An import never overwrites a rule: one that already exists comes in as a copy.
-- Starts at login, hides to the tray when you close the window, and runs as a single instance.
+- Starts at login, hides to the tray or menu bar when you close the window, and runs as a single instance.
 - Updates itself when you allow it: Check now in Settings, or a daily check you switch on, then Install and restart. Every download is checked against Cronch's signing key before it installs.
 
 ## How it runs
 
-Cronch is a desktop app, not a system service: rules run while it is running. That is why it starts at login and why closing the window only hides it. Quit it from the tray menu or from Settings.
+Cronch is a desktop app, not a system service: rules run while it is running. That is why it starts at login and why closing the window only hides it. Quit it from its icon's menu in the tray or menu bar, or from Settings.
 
 A run more than 5 minutes late counts as missed. With catch-up on, a rule runs once to make up for it; with catch-up off, the missed time is recorded as skipped and a one-time rule expires.
 
@@ -110,7 +110,7 @@ Windows shows a SmartScreen warning for a new release until enough people have d
 
 **Can it run headless or as a Windows service?**
 
-No. Cronch is a tray app by design. If you need jobs to run with nobody logged in, the operating system's scheduler is the right tool.
+No. Cronch lives in the tray or menu bar by design. If you need jobs to run with nobody logged in, the operating system's scheduler is the right tool.
 
 **Is there a Linux version?**
 
@@ -122,7 +122,7 @@ A release build writes `cronch.log` to its data folder and rotates it at 1 MB. E
 
 ## Development
 
-Cronch is a native Rust application: [GPUI Kit](https://crates.io/crates/gpui-kit) 0.13 for the interface, SQLite through `rusqlite` for storage, `croner` and `chrono` for schedules, `tray-icon` for the tray, `auto-launch` for login items and Tokio for running commands. The scheduling engine runs on its own thread and writes every run to SQLite; the window reads it back once a second.
+Cronch is a native Rust application: [GPUI Kit](https://crates.io/crates/gpui-kit) 0.13 for the interface, SQLite through `rusqlite` for storage, `croner` and `chrono` for schedules, `tray-icon` for the icon in the tray and menu bar, `auto-launch` for login items and Tokio for running commands. The scheduling engine runs on its own thread and writes every run to SQLite; the window reads it back once a second.
 
 Issues and pull requests are welcome. Before you send a change, run:
 

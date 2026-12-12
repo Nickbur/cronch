@@ -8,6 +8,7 @@
 //! mode's registered theme, which would overwrite colours edited in the same
 //! closure.
 
+use super::state::AppearanceMode;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, FontFeatures, Hsla, Pixels, WindowAppearance, px, rgb};
 use std::sync::{Arc, LazyLock};
@@ -121,6 +122,20 @@ pub fn is_dark(appearance: WindowAppearance) -> bool {
         appearance,
         WindowAppearance::Dark | WindowAppearance::VibrantDark
     )
+}
+
+/// Give the native window chrome (the macOS title bar and window edges) the
+/// theme picked in Settings, or let it follow the system again. Without it a
+/// dark Cronch keeps a light title bar while macOS is in light mode. Call it
+/// before reading `cx.window_appearance()`, which reports the override.
+pub fn set_chrome(cx: &App, mode: AppearanceMode) {
+    cx.set_window_appearance(mode.forced_dark().map(|dark| {
+        if dark {
+            WindowAppearance::Dark
+        } else {
+            WindowAppearance::Light
+        }
+    }));
 }
 
 /// Switch to `dark` (or light) mode and install Cronch's palette.

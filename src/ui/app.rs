@@ -1,7 +1,7 @@
 //! The window shell: rail navigation, status bar, refresh loop and hotkeys.
 
 use super::Workbench;
-use super::format::counted;
+use super::format::{command_example, counted, shell_path_example};
 use super::platform;
 use super::state::{AppearanceMode, InspectorTab, Notice, UpdateStatus, View};
 use super::theme::{self, RADIUS_CONTROL};
@@ -24,6 +24,20 @@ use std::time::{Duration, Instant};
 
 actions!(cronch, [NewRule, FocusSearch, CancelOrClear, SaveOrRun]);
 
+// The macOS menu bar's commands, see `install_menus`.
+#[cfg(target_os = "macos")]
+actions!(
+    cronch,
+    [
+        Quit,
+        HideApp,
+        HideOtherApps,
+        ShowAllApps,
+        CloseWindow,
+        MinimizeWindow
+    ]
+);
+
 /// The app icon shown at the top of the rail. Decoded once: GPUI caches the
 /// image by its id, which hashes the bytes.
 static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
@@ -42,6 +56,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-f", FocusSearch, None),
         KeyBinding::new("escape", CancelOrClear, None),
         KeyBinding::new("cmd-enter", SaveOrRun, None),
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-h", HideApp, None),
+        KeyBinding::new("alt-cmd-h", HideOtherApps, None),
+        KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-m", MinimizeWindow, None),
     ];
     #[cfg(not(target_os = "macos"))]
     let keys = [
@@ -51,6 +70,47 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-enter", SaveOrRun, None),
     ];
     cx.bind_keys(keys);
+}
+
+/// The menu bar every Mac app has, so Cmd+Q, Cmd+H and Cmd+W work and the
+/// app menu isn't empty. Quit stops the schedules, like Quit in the menu-bar
+/// icon's menu.
+#[cfg(target_os = "macos")]
+pub fn install_menus(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &HideApp, cx| cx.hide());
+    cx.on_action(|_: &HideOtherApps, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAllApps, cx| cx.unhide_other_apps());
+    cx.set_menus(menus());
+}
+
+/// The app, Edit and Window menus. Edit's items act on the focused text field.
+#[cfg(target_os = "macos")]
+fn menus() -> Vec<Menu> {
+    use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+    let app = crate::config::APP_NAME;
+    vec![
+        Menu::new(app).items([
+            MenuItem::action(format!("Hide {app}"), HideApp),
+            MenuItem::action("Hide Others", HideOtherApps),
+            MenuItem::action("Show All", ShowAllApps),
+            MenuItem::separator(),
+            MenuItem::action(format!("Quit {app}"), Quit),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        ]),
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", MinimizeWindow),
+            MenuItem::action("Close", CloseWindow),
+        ]),
+    ]
 }
 
 impl Workbench {
@@ -70,18 +130,14 @@ impl Workbench {
         notifier: Notifier,
         crash: Option<DateTime<Utc>>,
     ) -> Self {
-        let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search rules by name, command or status")
-        });
+        let search = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Search by name, command or status"));
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Rule name"));
-        let command = cx.new(|cx| {
-            TextareaState::new(window, cx).placeholder("e.g. robocopy C:\\work D:\\backup /MIR")
-        });
+        let command = cx.new(|cx| TextareaState::new(window, cx).placeholder(command_example()));
         let cron = cx.new(|cx| InputState::new(window, cx).placeholder("0 9 * * 1-5"));
         let interval = cx.new(|cx| InputState::new(window, cx).placeholder("5"));
         let once = cx.new(|cx| InputState::new(window, cx).placeholder("2030-01-01 09:00"));
-        let shell_path =
-            cx.new(|cx| InputState::new(window, cx).placeholder("C:\\Tools\\myshell.exe"));
+        let shell_path = cx.new(|cx| InputState::new(window, cx).placeholder(shell_path_example()));
         let shell_args = cx.new(|cx| InputState::new(window, cx).placeholder("-c {cmd}"));
         let working_dir = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Leave empty to use your home folder")
@@ -496,7 +552,7 @@ impl Render for Workbench {
         let cancel_or_clear = cx.entity().downgrade();
         let save_or_run = cx.entity().downgrade();
 
-        div()
+        let root = div()
             .size_full()
             .v_flex()
             .bg(theme.background)
@@ -523,15 +579,48 @@ impl Render for Workbench {
                 save_or_run
                     .update(cx, |this, cx| this.save_or_run(window, cx))
                     .ok();
+            });
+        // Cmd+W hides like the close button. On macOS the Dock icon brings the
+        // window back even when the menu-bar icon is missing.
+        #[cfg(target_os = "macos")]
+        let root = root
+            .on_action(|_: &CloseWindow, window, cx| platform::hide_window(window, cx))
+            .on_action(|_: &MinimizeWindow, window, _| window.minimize_window());
+        root.child(
+            div()
+                .flex_1()
+                .min_h(px(0.))
+                .h_flex()
+                .child(self.rail(cx, &theme))
+                .child(div().flex_1().min_w(px(0.)).h_full().child(body)),
+        )
+        .child(self.status_bar(&theme))
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::{CloseWindow, HideApp, Quit, menus};
+    use gpui_kit::{Action as _, Menu, MenuItem};
+
+    fn action_names(menu: &Menu) -> Vec<&'static str> {
+        menu.items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { action, .. } => Some(action.name()),
+                _ => None,
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .h_flex()
-                    .child(self.rail(cx, &theme))
-                    .child(div().flex_1().min_w(px(0.)).h_full().child(body)),
-            )
-            .child(self.status_bar(&theme))
+            .collect()
+    }
+
+    #[test]
+    fn the_mac_menus_quit_hide_and_close() {
+        let menus = menus();
+        let titles: Vec<_> = menus.iter().map(|m| m.name.to_string()).collect();
+        assert_eq!(titles, [crate::config::APP_NAME, "Edit", "Window"]);
+        for action in [Quit.name(), HideApp.name()] {
+            assert!(action_names(&menus[0]).contains(&action), "{action}");
+        }
+        assert!(action_names(&menus[2]).contains(&CloseWindow.name()));
     }
 }

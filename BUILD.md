@@ -3,7 +3,8 @@
 Cronch is pure Rust, so building it is the same on Windows and macOS: install
 the Rust toolchain and a system linker, get the source, run one `cargo`
 command. The result is a single executable, `cronch.exe` on Windows and
-`cronch` on macOS, that runs the tray app.
+`cronch` on macOS, that runs the app with its icon in the system tray on
+Windows and the menu bar on macOS.
 
 Nothing needs configuring. SQLite is compiled in, so there is no database to
 install, and the app keeps its data per user: the database `cronch.db` and, in
@@ -241,6 +242,9 @@ runs brings the window back.
     it on by itself.
 - A release build writes its log to
     `~/Library/Application Support/net.burakov.Cronch/cronch.log`.
+- Notifications come from `Cronch.app` only. A binary run from the terminal
+    shows none, and its log says so. To try them, make the app as described in
+    "Packages and releases".
 - `cargo build` produces a Unix executable, not a double-clickable `.app`
     bundle. That is enough to run Cronch. For a `.app` or `.dmg`, see
     "Packages and releases" below.
@@ -286,7 +290,11 @@ binary that is already there, so it never replaces one that was signed.
     certificate and notarized. Packaging for macOS needs that certificate,
     `APPLE_CERTIFICATE` and `APPLE_CERTIFICATE_PASSWORD`, plus an App Store
     Connect API key for notarization (`APPLE_API_KEY`, `APPLE_API_ISSUER`,
-    `APPLE_API_KEY_PATH`).
+    `APPLE_API_KEY_PATH`). cargo-packager notarizes the app but only signs the
+    `.dmg`, and Gatekeeper rejects a signed disk image that isn't notarized, so
+    notarize and staple the `.dmg` afterwards:
+    `xcrun notarytool submit <dmg> --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" --wait`,
+    then `xcrun stapler staple <dmg>`. The release workflow does both.
 
 ### Releases
 

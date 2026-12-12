@@ -202,6 +202,16 @@ jobs:
                   cp target/packages/*.app.tar.gz dist/Cronch-mac-${{ matrix.arch }}.app.tar.gz
                   cp target/packages/*.app.tar.gz.sig dist/Cronch-mac-${{ matrix.arch }}.app.tar.gz.sig
 
+            # cargo-packager notarizes the app but only signs the disk image,
+            # and Gatekeeper rejects a signed disk image that isn't notarized.
+            # Stapling fails unless Apple accepted the submission.
+            - name: Notarize the disk image
+              run: |
+                  dmg=dist/Cronch-mac-${{ matrix.arch }}.dmg
+                  xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" --wait
+                  xcrun stapler staple "$dmg"
+                  spctl -a -vv -t open --context context:primary-signature "$dmg"
+
             - uses: actions/upload-artifact@v7
               with:
                   name: macos-${{ matrix.arch }}

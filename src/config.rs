@@ -22,11 +22,15 @@ const SINGLE_INSTANCE_ID: &str = "net.burakov.cronch.instance";
 #[cfg(debug_assertions)]
 const SINGLE_INSTANCE_ID: &str = "net.burakov.cronch-dev.instance";
 
-/// The app id notifications are sent under: the Windows AppUserModelID that
-/// names and brands a toast, and the macOS bundle id (`Cargo.toml`).
-#[cfg(not(debug_assertions))]
+/// The app bundle's id on macOS (`identifier` in `Cargo.toml`).
+#[cfg(target_os = "macos")]
+pub const BUNDLE_ID: &str = "net.burakov.Cronch";
+
+/// The Windows AppUserModelID that names and brands a toast. It matches the
+/// bundle id in `Cargo.toml`, which does the same on macOS.
+#[cfg(all(windows, not(debug_assertions)))]
 pub const NOTIFICATION_APP_ID: &str = "net.burakov.Cronch";
-#[cfg(debug_assertions)]
+#[cfg(all(windows, debug_assertions))]
 pub const NOTIFICATION_APP_ID: &str = "net.burakov.Cronch-Dev";
 
 /// Whether the first run turns on launch-at-login. Release builds only: a dev

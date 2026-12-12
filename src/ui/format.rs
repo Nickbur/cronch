@@ -127,6 +127,34 @@ pub fn shortcut(key: &str) -> String {
     format!("{modifier}+{key}")
 }
 
+/// Where Cronch's icon lives, in the platform's own word: the menu bar on
+/// macOS, the tray on Windows.
+pub fn tray_area() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "menu bar"
+    } else {
+        "tray"
+    }
+}
+
+/// The example in the empty Command field, in the platform's own terms.
+pub fn command_example() -> &'static str {
+    if cfg!(windows) {
+        "e.g. robocopy C:\\work D:\\backup /MIR"
+    } else {
+        "e.g. rsync -a ~/work/ /Volumes/Backup/work/"
+    }
+}
+
+/// The example in the empty path field of a custom shell.
+pub fn shell_path_example() -> &'static str {
+    if cfg!(windows) {
+        "C:\\Tools\\myshell.exe"
+    } else {
+        "/usr/local/bin/myshell"
+    }
+}
+
 /// Parse the editor's `KEY=VALUE` block. Blank lines and lines without `=`
 /// are ignored, matching the previous UI's behaviour.
 pub fn parse_env(text: &str) -> Vec<EnvVar> {
@@ -338,6 +366,27 @@ mod tests {
             "Ctrl+N"
         };
         assert_eq!(shortcut("N"), expected);
+    }
+
+    #[test]
+    fn the_icon_lives_where_the_platform_says() {
+        let expected = if cfg!(target_os = "macos") {
+            "menu bar"
+        } else {
+            "tray"
+        };
+        assert_eq!(tray_area(), expected);
+    }
+
+    #[test]
+    fn examples_use_the_platform_paths() {
+        for example in [command_example(), shell_path_example()] {
+            assert_eq!(
+                example.contains(":\\"),
+                cfg!(windows),
+                "a drive letter belongs in Windows examples only: {example}"
+            );
+        }
     }
 
     #[test]
