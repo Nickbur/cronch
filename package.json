@@ -8,8 +8,9 @@
     "scripts": {
         "serve": "cargo run",
         "fix": "prettier --write --log-level warn . && cargo fmt --all && cargo clippy --fix --allow-dirty --allow-staged --all-targets",
-        "build": "prettier --check . && node scripts/unslop-check.mjs && cargo fmt --all --check && cargo clippy --all-targets -- -D warnings && vitest run && cargo test --release && cargo build --release",
+        "build": "prettier --check . && node scripts/unslop-check.mjs && cargo fmt --all --check && cargo clippy --all-targets -- -D warnings && cargo deny check licenses bans sources && vitest run && cargo test --release && cargo build --release",
         "re-install-deps": "cargo clean && cargo build",
+        "license-check": "cargo about generate about.hbs > THIRD-PARTY-NOTICES",
         "prepare": "husky || exit 0"
     },
     "devDependencies": {

@@ -144,6 +144,38 @@ pub enum Opens {
     Settings,
 }
 
+#[cfg(any(target_os = "macos", test))]
+const TAG_WINDOW: &str = "cronch-window";
+#[cfg(any(target_os = "macos", test))]
+const TAG_SETTINGS: &str = "cronch-settings";
+#[cfg(any(target_os = "macos", test))]
+const TAG_RULE: &str = "cronch-rule-";
+
+/// The tag a notification is posted under, which tells what a click on it
+/// opens. A newer notification with the same tag replaces the older one, so
+/// each rule keeps one notification in Notification Center.
+#[cfg(any(target_os = "macos", test))]
+pub fn tag(opens: Opens) -> String {
+    match opens {
+        Opens::Window => TAG_WINDOW.into(),
+        Opens::Settings => TAG_SETTINGS.into(),
+        Opens::Rule(id) => format!("{TAG_RULE}{id}"),
+    }
+}
+
+/// What a click on the notification with `tag` opens; `None` for a tag
+/// Cronch didn't post.
+#[cfg(any(target_os = "macos", test))]
+pub fn opens_from_tag(tag: &str) -> Option<Opens> {
+    match tag {
+        TAG_WINDOW => Some(Opens::Window),
+        TAG_SETTINGS => Some(Opens::Settings),
+        _ => Uuid::parse_str(tag.strip_prefix(TAG_RULE)?)
+            .ok()
+            .map(Opens::Rule),
+    }
+}
+
 /// Where notifications go. Tests record them instead of showing them.
 #[derive(Clone)]
 enum Sink {
@@ -235,26 +267,42 @@ mod platform {
     }
 }
 
-/// macOS: Notification Center, under the app bundle's id, which carries the
-/// name and the icon. A click activates Cronch, which shows its window.
+/// macOS: UserNotifications through GPUI, which asks for permission with the
+/// first notification and shows the bundle's name and icon. GPUI posts from
+/// the main thread, so `show` queues the notification for the main loop
+/// ([`take_pending`]); a click comes back as the notification's tag
+/// ([`opens_from_tag`]). A plain binary has no bundle, and GPUI shows nothing
+/// there. The older NSUserNotification API is refused by macOS 27.
 #[cfg(target_os = "macos")]
 mod platform {
     use super::{Message, Opens};
-    use crate::config;
     use std::path::Path;
     use std::sync::mpsc::Sender;
+    use std::sync::{Mutex, PoisonError};
 
+    static PENDING: Mutex<Vec<(Message, Opens)>> = Mutex::new(Vec::new());
+
+    /// Nothing to register: the app bundle carries the name and the icon.
     pub fn register(_data_dir: &Path) -> Result<(), String> {
-        mac_notification_sys::set_application(config::NOTIFICATION_APP_ID)
-            .map_err(|e| e.to_string())
+        Ok(())
     }
 
-    pub fn show(message: &Message, _opens: Opens, _clicks: Sender<Opens>) -> Result<(), String> {
-        mac_notification_sys::send_notification(&message.title, None, &message.body, None)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+    pub fn show(message: &Message, opens: Opens, _clicks: Sender<Opens>) -> Result<(), String> {
+        PENDING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((message.clone(), opens));
+        Ok(())
+    }
+
+    /// The notifications waiting for the main loop to post them, oldest first.
+    pub fn take_pending() -> Vec<(Message, Opens)> {
+        std::mem::take(&mut *PENDING.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
+
+#[cfg(target_os = "macos")]
+pub use platform::take_pending;
 
 /// Cronch is built for Windows and macOS only; elsewhere a notification is a
 /// log line.
@@ -472,5 +520,48 @@ mod tests {
         let m = crash_message("2026-12-11 03:12");
         notifier.show(&m, Opens::Window);
         assert_eq!(*shown.lock().unwrap(), vec![m]);
+    }
+
+    #[test]
+    fn a_tag_tells_what_a_click_opens() {
+        let rule = Uuid::new_v4();
+        for opens in [Opens::Window, Opens::Settings, Opens::Rule(rule)] {
+            assert_eq!(opens_from_tag(&tag(opens)), Some(opens));
+        }
+        for foreign in ["", "gpui-component/notification/1", "cronch-rule-not-an-id"] {
+            assert_eq!(opens_from_tag(foreign), None, "{foreign}");
+        }
+    }
+
+    /// GPUI opens UserNotifications only when the main bundle has an id, and
+    /// that aborts a plain binary such as this test or `cargo run`. Queuing a
+    /// notification must not give the bundle one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn notifications_wait_for_the_main_loop_in_order() {
+        let (clicks, _) = std::sync::mpsc::channel();
+        let first = crash_message("01:00");
+        let second = crash_message("02:00");
+        platform::register(Path::new(".")).unwrap();
+        platform::show(&first, Opens::Window, clicks.clone()).unwrap();
+        platform::show(&second, Opens::Settings, clicks).unwrap();
+        assert_eq!(
+            take_pending(),
+            vec![(first, Opens::Window), (second, Opens::Settings)]
+        );
+        assert!(
+            take_pending().is_empty(),
+            "each notification is posted once"
+        );
+
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        // SAFETY: two Foundation getters without arguments; the result is only
+        // compared with null.
+        let id: *const AnyObject = unsafe {
+            let bundle: *const AnyObject = msg_send![class!(NSBundle), mainBundle];
+            msg_send![bundle, bundleIdentifier]
+        };
+        assert!(id.is_null());
     }
 }

@@ -3,7 +3,8 @@
 Cronch is pure Rust, so building it is the same on Windows and macOS: install
 the Rust toolchain and a system linker, get the source, run one `cargo`
 command. The result is a single executable, `cronch.exe` on Windows and
-`cronch` on macOS, that runs the tray app.
+`cronch` on macOS, that runs the app with its icon in the system tray on
+Windows and the menu bar on macOS.
 
 Nothing needs configuring. SQLite is compiled in, so there is no database to
 install, and the app keeps its data per user: the database `cronch.db` and, in
@@ -51,6 +52,7 @@ npm run serve            # build and run the app (cargo run)
 npm run fix              # Prettier, cargo fmt, cargo clippy --fix
 npm run build            # the full check, listed below
 npm run re-install-deps  # clean rebuild (cargo clean && cargo build)
+npm run license-check    # regenerate THIRD-PARTY-NOTICES (cargo-about)
 ```
 
 `npm run build` runs these steps in order and stops at the first failure:
@@ -59,9 +61,24 @@ npm run re-install-deps  # clean rebuild (cargo clean && cargo build)
 2. `node scripts/unslop-check.mjs`, the copy check
 3. `cargo fmt --all --check`
 4. `cargo clippy --all-targets -- -D warnings`
-5. `vitest run`, the tests of the copy check
-6. `cargo test --release`
-7. `cargo build --release`
+5. `cargo deny check licenses bans sources`, the dependency policy in `deny.toml`
+6. `vitest run`, the tests of the copy check
+7. `cargo test --release`
+8. `cargo build --release`
+
+Steps 5 and `license-check` need two cargo tools, installed once:
+
+```bash
+cargo install cargo-deny --locked
+cargo install cargo-about --locked --features cli
+```
+
+`deny.toml` allows only permissive licences (plus MPL-2.0 for crates used
+unmodified): a dependency under any other licence fails the build. After a
+dependency change, run `npm run license-check` and commit the new
+`THIRD-PARTY-NOTICES`: it holds the licence texts of every crate compiled
+into Cronch, ships in every package and is linked from Settings. `about.toml`
+must accept the same licences as `deny.toml`.
 
 The copy check fails the build on characters people don't type on a keyboard
 (em dashes, curly quotes, emoji) in the source, `README.md`, `BUILD.md` and
@@ -241,6 +258,9 @@ runs brings the window back.
     it on by itself.
 - A release build writes its log to
     `~/Library/Application Support/net.burakov.Cronch/cronch.log`.
+- Notifications come from `Cronch.app` only. A binary run from the terminal
+    shows none, and its log says so. To try them, make the app as described in
+    "Packages and releases".
 - `cargo build` produces a Unix executable, not a double-clickable `.app`
     bundle. That is enough to run Cronch. For a `.app` or `.dmg`, see
     "Packages and releases" below.
@@ -273,7 +293,9 @@ cargo packager --release --formats app,dmg   # macOS
 ```
 
 The packages land in `target/packages`. Build first: packaging only wraps the
-binary that is already there, so it never replaces one that was signed.
+binary that is already there, so it never replaces one that was signed. Every
+package, and the portable ZIP, carries `THIRD-PARTY-NOTICES` next to the
+binary (`resources` in `Cargo.toml`).
 
 - **Windows:** a per-user installer, made from `packaging/windows/installer.nsi`
     (cargo-packager's template with Cronch's changes, each marked `Cronch:`).
@@ -286,7 +308,11 @@ binary that is already there, so it never replaces one that was signed.
     certificate and notarized. Packaging for macOS needs that certificate,
     `APPLE_CERTIFICATE` and `APPLE_CERTIFICATE_PASSWORD`, plus an App Store
     Connect API key for notarization (`APPLE_API_KEY`, `APPLE_API_ISSUER`,
-    `APPLE_API_KEY_PATH`).
+    `APPLE_API_KEY_PATH`). cargo-packager notarizes the app but only signs the
+    `.dmg`, and Gatekeeper rejects a signed disk image that isn't notarized, so
+    notarize and staple the `.dmg` afterwards:
+    `xcrun notarytool submit <dmg> --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" --wait`,
+    then `xcrun stapler staple <dmg>`. The release workflow does both.
 
 ### Releases
 

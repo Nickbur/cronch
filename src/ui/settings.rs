@@ -2,7 +2,7 @@
 //! retention, rules I/O, about.
 
 use super::Workbench;
-use super::format::{counted, parse_count};
+use super::format::{counted, parse_count, tray_area};
 use super::platform;
 use super::state::{AppearanceMode, Notice, StatusLine, UpdateStatus, update_line};
 use super::theme::{self, RADIUS_CONTROL};
@@ -24,6 +24,16 @@ use std::path::Path;
 
 /// Cronch's user guide.
 const DOCS_URL: &str = "https://docs.burakov.net/cronch";
+
+/// The third-party notices of this exact version: the file ships with every
+/// package too, but a link works for the portable and development builds alike.
+fn notices_url() -> String {
+    format!(
+        "{}/blob/v{}/THIRD-PARTY-NOTICES",
+        env!("CARGO_PKG_REPOSITORY"),
+        env!("CARGO_PKG_VERSION")
+    )
+}
 
 impl Workbench {
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -75,9 +85,10 @@ impl Workbench {
                         div()
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
-                            .child(
-                                "Cronch keeps running in the tray; closing this window only hides it.",
-                            ),
+                            .child(format!(
+                                "Cronch keeps running in the {}; closing this window only hides it.",
+                                tray_area()
+                            )),
                     ),
             );
 
@@ -128,7 +139,10 @@ impl Workbench {
             .child(section_title("Startup", theme))
             .child(setting_row(
                 "Launch at login",
-                "Start Cronch hidden in the tray when you sign in, so schedules keep running.",
+                format!(
+                    "Start Cronch hidden in the {} when you sign in, so schedules keep running.",
+                    tray_area()
+                ),
                 Switch::new("autostart")
                     .checked(self.autostart)
                     .small()
@@ -262,6 +276,13 @@ impl Workbench {
                             .on_click(|_, _, _| platform::open_url(DOCS_URL)),
                     )
                     .child(
+                        Button::new("open-notices")
+                            .label("Open-source licenses")
+                            .small()
+                            .ghost()
+                            .on_click(|_, _, _| platform::open_url(&notices_url())),
+                    )
+                    .child(
                         Button::new("quit-app")
                             .label("Quit Cronch")
                             .small()
@@ -342,6 +363,7 @@ impl Workbench {
     fn set_appearance(&mut self, mode: AppearanceMode, cx: &mut Context<Self>) {
         self.appearance = mode;
         let _ = self.store.setting_set("appearance", mode.as_str());
+        theme::set_chrome(cx, mode);
         let dark = mode.is_dark(theme::is_dark(cx.window_appearance()));
         theme::apply(cx, dark);
         self.dark = dark;
@@ -740,6 +762,17 @@ mod tests {
     #[test]
     fn docs_url_is_the_project_guide() {
         assert_eq!(super::DOCS_URL, "https://docs.burakov.net/cronch");
+    }
+
+    #[test]
+    fn notices_url_points_at_this_versions_file() {
+        assert_eq!(
+            super::notices_url(),
+            format!(
+                "https://github.com/Nickbur/cronch/blob/v{}/THIRD-PARTY-NOTICES",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
     }
 
     #[test]

@@ -214,7 +214,15 @@ fn main() -> Result<()> {
     // First run: enable login autostart by default (disclosed in the UI banner).
     // Mark the setup as done immediately so a later launch never re-enables
     // autostart against the user's wishes (e.g. after they turned it off).
-    let first_run = store.setting_get("first_run_seen")?.is_none();
+    // A copy opened from its disk image can't be a login item, so the first
+    // run waits for a start from where the app is installed.
+    let read_only = autostart::runs_from_read_only_place();
+    if read_only {
+        log::info!(
+            "running from a disk image or a temporary copy; the first-run setup waits for a start from Applications"
+        );
+    }
+    let first_run = store.setting_get("first_run_seen")?.is_none() && !read_only;
     if first_run {
         if config::AUTOSTART_ON_FIRST_RUN {
             if let Err(e) = autostart::enable() {
@@ -231,6 +239,8 @@ fn main() -> Result<()> {
     // A click on a notification arrives here with what it opens.
     notify::register(&data_dir);
     let (clicks_tx, clicks) = std::sync::mpsc::channel();
+    #[cfg(target_os = "macos")]
+    let response_clicks = clicks_tx.clone();
     let notifier = notify::Notifier::new(clicks_tx);
     if let Some(at) = crashed
         && notify::enabled(&store)
@@ -301,7 +311,19 @@ fn main() -> Result<()> {
         .run(move |cx| {
             gpui_kit::init(cx);
             cx.set_quit_mode(QuitMode::Explicit);
+            // GPUI keeps one handler for clicks on notifications, and the
+            // component library installs its own in `init`. Cronch posts none
+            // of the library's notifications, so it takes the handler over.
+            #[cfg(target_os = "macos")]
+            cx.on_system_notification_response(move |response, _| {
+                if let Some(opens) = notify::opens_from_tag(&response.tag) {
+                    let _ = response_clicks.send(opens);
+                }
+            });
             app::bind_keys(cx);
+            #[cfg(target_os = "macos")]
+            app::install_menus(cx);
+            theme::set_chrome(cx, appearance);
             theme::apply(
                 cx,
                 appearance.is_dark(theme::is_dark(cx.window_appearance())),
@@ -364,8 +386,9 @@ fn main() -> Result<()> {
             .detach();
 
             // Tray menu, tray clicks, a second launch asking for the window,
-            // `cronch --quit`, a click on a notification and the macOS
-            // "reopen" Apple event, all polled on the main thread. The icon and its tooltip are
+            // `cronch --quit`, a click on a notification, and on macOS the
+            // "reopen" Apple event and the notifications waiting to be posted,
+            // all polled on the main thread. The icon and its tooltip are
             // only touched when the paused state or the failing count changes.
             let handle_slot = window_handle.clone();
             let request = ui_request;
@@ -373,6 +396,8 @@ fn main() -> Result<()> {
             cx.spawn(async move |cx: &mut AsyncApp| {
                 let mut started = false;
                 let mut failing = 0;
+                #[cfg(windows)]
+                let mut title_bar = None;
                 let mut failing_read = Instant::now() - FAILING_REFRESH;
                 loop {
                     cx.background_executor()
@@ -383,6 +408,18 @@ fn main() -> Result<()> {
                         // launching; ours has to replace it once the loop runs.
                         started = true;
                         reopen::install();
+                    }
+
+                    #[cfg(target_os = "macos")]
+                    for (message, opens) in notify::take_pending() {
+                        cx.update(|cx| {
+                            cx.show_system_notification(SystemNotification {
+                                tag: notify::tag(opens).into(),
+                                title: message.title.into(),
+                                body: message.body.into(),
+                                actions: Vec::new(),
+                            })
+                        });
                     }
 
                     let mut show = std::fs::remove_file(&request).is_ok();
@@ -456,10 +493,31 @@ fn main() -> Result<()> {
                                         }),
                                 }
                             }
+                            platform::native(window)
                         });
-                        if let Err(e) = result {
-                            log::warn!("cannot show the window: {e}");
+                        match result {
+                            Ok(native) => platform::restore(native),
+                            Err(e) => log::warn!("cannot show the window: {e}"),
                         }
+                    }
+
+                    // GPUI paints the Windows title bar in the system theme;
+                    // a Cronch pinned to the other theme repaints it in its own.
+                    #[cfg(windows)]
+                    if let Some((handle, workbench)) = handle_slot.borrow().clone()
+                        && let Ok((native, dark, system_dark)) =
+                            handle.update(cx, |_, window, cx| {
+                                (
+                                    platform::native(window),
+                                    workbench.read(cx).dark,
+                                    theme::is_dark(cx.window_appearance()),
+                                )
+                            })
+                        && let Some(paint_dark) =
+                            theme::title_bar_change(dark, system_dark, title_bar)
+                    {
+                        platform::set_title_bar_dark(native, paint_dark);
+                        title_bar = Some((dark, system_dark));
                     }
 
                     if let Some(tray) = &tray {

@@ -86,10 +86,15 @@ impl AppearanceMode {
 
     /// Resolve to a concrete light/dark choice.
     pub fn is_dark(self, system_dark: bool) -> bool {
+        self.forced_dark().unwrap_or(system_dark)
+    }
+
+    /// The choice that overrides the system's, if any.
+    pub fn forced_dark(self) -> Option<bool> {
         match self {
-            AppearanceMode::System => system_dark,
-            AppearanceMode::Light => false,
-            AppearanceMode::Dark => true,
+            AppearanceMode::System => None,
+            AppearanceMode::Light => Some(false),
+            AppearanceMode::Dark => Some(true),
         }
     }
 }
@@ -424,6 +429,13 @@ mod tests {
         assert!(!AppearanceMode::Light.is_dark(true));
         assert!(AppearanceMode::System.is_dark(true));
         assert!(!AppearanceMode::System.is_dark(false));
+    }
+
+    #[test]
+    fn only_an_explicit_theme_overrides_the_system_window_chrome() {
+        assert_eq!(AppearanceMode::System.forced_dark(), None);
+        assert_eq!(AppearanceMode::Light.forced_dark(), Some(false));
+        assert_eq!(AppearanceMode::Dark.forced_dark(), Some(true));
     }
 
     #[test]

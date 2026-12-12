@@ -25,6 +25,9 @@ category = "Utility"
 out-dir = "target/packages"
 icons = ["assets/icon.png", "assets/icon.ico", "assets/icon.icns"]
 binaries = [{ path = "cronch", main = true }]
+# The notices of the third-party crates compiled into the binary ship with
+# every package (`npm run license-check` regenerates the file).
+resources = ["THIRD-PARTY-NOTICES"]
 
 # Installs into %LOCALAPPDATA%\Programs\Cronch without asking for
 # administrator rights. The template adds `cronch --quit` before files are
@@ -71,7 +74,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 single-instance = "0.3.3"
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "process", "time", "sync", "io-util"] }
-tray-icon = "0.24.2"
+tray-icon = "0.28.0"
 uuid = { version = "1.26.0", features = ["v4", "serde"] }
 
 # Windows-only: embeds assets/icon.ico into the .exe (Explorer/taskbar icon).
@@ -83,7 +86,7 @@ winresource = "0.1"
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 tauri-winrt-notification = "0.8.1"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
 winreg = "0.56.0"
 
 # Unix-only: kill a job's whole process group on timeout, and split POSIX
@@ -93,7 +96,6 @@ libc = "0.2"
 shell-words = "1.1.1"
 
 # macOS-only: answers the "reopen" Apple event (Dock icon, opening the app
-# again); Notification Center notifications.
+# again). Notifications go through GPUI's UserNotifications support.
 [target.'cfg(target_os = "macos")'.dependencies]
-mac-notification-sys = "0.6.16"
 objc2 = "0.6.4"

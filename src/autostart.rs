@@ -1,8 +1,9 @@
 //! Login autostart via the OS mechanism (Run registry key on Windows,
 //! LaunchAgent on macOS).
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use auto_launch::{AutoLaunch, AutoLaunchBuilder, WindowsEnableMode};
+use std::path::Path;
 
 /// Passed when Cronch is launched at login so it starts hidden in the tray.
 pub const MINIMIZED_ARG: &str = "--minimized";
@@ -24,11 +25,55 @@ fn builder() -> Result<AutoLaunch> {
     #[cfg(target_os = "macos")]
     {
         b.set_macos_launch_mode(auto_launch::MacOSLaunchMode::LaunchAgent);
+        // Names Cronch.app as the agent's owner, so Login Items and the
+        // background-activity notice show Cronch rather than the developer.
+        b.set_bundle_identifiers(&[crate::config::BUNDLE_ID]);
     }
     b.build().context("build auto-launch config")
 }
 
+/// Whether this copy can't be a login item because it runs from a read-only
+/// place that is gone by the next login: on macOS, a downloaded app opened
+/// from its disk image runs from that image, or from a temporary copy macOS
+/// makes of it (App Translocation).
+pub fn runs_from_read_only_place() -> bool {
+    std::env::current_exe().is_ok_and(|exe| is_translocated(&exe) || on_read_only_volume(&exe))
+}
+
+fn is_translocated(exe: &Path) -> bool {
+    cfg!(target_os = "macos")
+        && exe
+            .components()
+            .any(|c| c.as_os_str() == "AppTranslocation")
+}
+
+/// Whether `path` is on a volume mounted read-only, such as a disk image.
+#[cfg(unix)]
+fn on_read_only_volume(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `path` is NUL-terminated, and `stat` is read only after
+    // statvfs succeeded, which means it filled it in.
+    unsafe {
+        libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) == 0
+            && stat.assume_init().f_flag & libc::ST_RDONLY != 0
+    }
+}
+
+#[cfg(not(unix))]
+fn on_read_only_volume(_path: &Path) -> bool {
+    false
+}
+
 pub fn enable() -> Result<()> {
+    if runs_from_read_only_place() {
+        bail!(
+            "Cronch runs from its disk image or from a temporary copy macOS made of it, and neither is there at the next login. Move Cronch to Applications, open it from there and try again."
+        );
+    }
     builder()?.enable().context("enable login autostart")
 }
 
@@ -40,4 +85,37 @@ pub fn is_enabled() -> bool {
     builder()
         .and_then(|a| a.is_enabled().map_err(Into::into))
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_translocated, on_read_only_volume};
+    use std::path::Path;
+
+    #[test]
+    fn a_translocated_copy_is_recognised_on_macos_only() {
+        let translocated = Path::new(
+            "/private/var/folders/f3/xyz/T/AppTranslocation/899FDDC2-8A26/d/Cronch.app/Contents/MacOS/cronch",
+        );
+        assert_eq!(is_translocated(translocated), cfg!(target_os = "macos"));
+        assert!(!is_translocated(Path::new(
+            "/Applications/Cronch.app/Contents/MacOS/cronch"
+        )));
+        assert!(!is_translocated(Path::new(
+            "/Users/olena/AppTranslocationNotes/cronch"
+        )));
+    }
+
+    #[test]
+    fn a_writable_folder_is_not_a_read_only_place() {
+        assert!(!on_read_only_volume(&std::env::temp_dir()));
+        assert!(!on_read_only_volume(Path::new("/no/such/place")));
+    }
+
+    /// The macOS system volume is sealed read-only, like a mounted disk image.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_sealed_system_volume_is_read_only() {
+        assert!(on_read_only_volume(Path::new("/usr/bin/true")));
+    }
 }
