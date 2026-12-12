@@ -7,14 +7,10 @@ use gpui_kit::{App, Window};
 pub fn hide_window(window: &mut Window, cx: &mut App) {
     #[cfg(windows)]
     {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
 
         let _ = cx;
-        if let Ok(handle) = window.window_handle()
-            && let RawWindowHandle::Win32(h) = handle.as_raw()
-        {
-            let hwnd = h.hwnd.get() as *mut core::ffi::c_void;
+        if let Some(hwnd) = native(window).hwnd {
             // SAFETY: SW_HIDE only toggles visibility of our own window.
             unsafe {
                 ShowWindow(hwnd, SW_HIDE);
@@ -42,38 +38,95 @@ pub fn hide_window(window: &mut Window, cx: &mut App) {
     }
 }
 
-/// Bring the window back, restoring it if it was hidden or minimized.
-pub fn show_window(window: &mut Window, cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    cx.activate(true);
+/// The OS window behind a GPUI window, for the calls that have to wait until
+/// no GPUI update holds the app: the Win32 handle on Windows, nothing elsewhere.
+#[derive(Clone, Copy)]
+pub struct Native {
+    #[cfg(windows)]
+    hwnd: Option<windows_sys::Win32::Foundation::HWND>,
+}
 
+/// See [`Native`].
+pub fn native(window: &Window) -> Native {
     #[cfg(windows)]
     {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SW_RESTORE, SetForegroundWindow, ShowWindow,
-        };
 
-        let _ = cx;
-        window.activate_window();
-        if let Ok(handle) = window.window_handle()
-            && let RawWindowHandle::Win32(h) = handle.as_raw()
-        {
-            let hwnd = h.hwnd.get() as *mut core::ffi::c_void;
-            // SAFETY: SW_RESTORE and SetForegroundWindow only affect our own
-            // window. A window hidden with SW_HIDE is not restored by
-            // `activate_window` alone.
-            unsafe {
-                ShowWindow(hwnd, SW_RESTORE);
-                SetForegroundWindow(hwnd);
+        // The trait's method, not `Window::window_handle`, which names the
+        // window to GPUI.
+        let hwnd = match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
+            Ok(RawWindowHandle::Win32(h)) => {
+                Some(h.hwnd.get() as windows_sys::Win32::Foundation::HWND)
             }
-        }
+            _ => None,
+        };
+        Native { hwnd }
     }
 
     #[cfg(not(windows))]
     {
-        let _ = cx;
-        window.activate_window();
+        let _ = window;
+        Native {}
+    }
+}
+
+/// Bring the window back, restoring it if it was hidden or minimized. On
+/// Windows the window comes back in [`restore`], which the caller runs with the
+/// [`native`] window once the GPUI update that called this has returned.
+pub fn show_window(window: &mut Window, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    cx.activate(true);
+
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
+
+    window.activate_window();
+}
+
+/// The Windows half of [`show_window`]. `ShowWindow` and `SetForegroundWindow`
+/// make Windows send the window its messages before they return, and GPUI can
+/// only handle them while no update holds the app: called inside one, it drops
+/// a frame and an input event. A window hidden with `SW_HIDE` is not restored
+/// by `activate_window` alone.
+pub fn restore(native: Native) {
+    #[cfg(windows)]
+    if let Some(hwnd) = native.hwnd {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SW_RESTORE, SetForegroundWindow, ShowWindow,
+        };
+
+        // SAFETY: SW_RESTORE and SetForegroundWindow only affect our own window.
+        unsafe {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+    }
+
+    #[cfg(not(windows))]
+    let _ = native;
+}
+
+/// Paint the Windows title bar dark or light. GPUI paints it in the system
+/// theme, so a Cronch pinned to the other theme repaints it in its own
+/// ([`super::theme::title_bar_change`]). Like [`restore`], it runs outside a
+/// GPUI update: the frame repaints before the call returns.
+#[cfg(windows)]
+pub fn set_title_bar_dark(native: Native, dark: bool) {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+
+    let Some(hwnd) = native.hwnd else { return };
+    let value: windows_sys::core::BOOL = dark.into();
+    // SAFETY: the attribute is a BOOL read from `value` for the length given.
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&raw const value).cast(),
+            size_of_val(&value) as u32,
+        )
+    };
+    if result != 0 {
+        log::warn!("cannot paint the title bar: HRESULT {result:#x}");
     }
 }
 

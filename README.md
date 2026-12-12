@@ -48,9 +48,9 @@ A rule is a name, a command and a schedule. The shell list shows only the shells
 
 ### Light theme
 
-<p align="center"><img src="docs/screenshots/rules-light.png" width="820" alt="Cronch in the light theme"></p>
+<p align="center"><img src="docs/screenshots/rules-light-macos.png" width="820" alt="Cronch on macOS in the light theme"></p>
 
-Cronch follows the system theme. Settings can pin it to light or dark.
+Cronch follows the system theme, and Settings can pin it to light or dark. This shot is from a Mac; the ones above are from Windows.
 
 ## What it does
 

@@ -396,6 +396,8 @@ fn main() -> Result<()> {
             cx.spawn(async move |cx: &mut AsyncApp| {
                 let mut started = false;
                 let mut failing = 0;
+                #[cfg(windows)]
+                let mut title_bar = None;
                 let mut failing_read = Instant::now() - FAILING_REFRESH;
                 loop {
                     cx.background_executor()
@@ -491,10 +493,31 @@ fn main() -> Result<()> {
                                         }),
                                 }
                             }
+                            platform::native(window)
                         });
-                        if let Err(e) = result {
-                            log::warn!("cannot show the window: {e}");
+                        match result {
+                            Ok(native) => platform::restore(native),
+                            Err(e) => log::warn!("cannot show the window: {e}"),
                         }
+                    }
+
+                    // GPUI paints the Windows title bar in the system theme;
+                    // a Cronch pinned to the other theme repaints it in its own.
+                    #[cfg(windows)]
+                    if let Some((handle, workbench)) = handle_slot.borrow().clone()
+                        && let Ok((native, dark, system_dark)) =
+                            handle.update(cx, |_, window, cx| {
+                                (
+                                    platform::native(window),
+                                    workbench.read(cx).dark,
+                                    theme::is_dark(cx.window_appearance()),
+                                )
+                            })
+                        && let Some(paint_dark) =
+                            theme::title_bar_change(dark, system_dark, title_bar)
+                    {
+                        platform::set_title_bar_dark(native, paint_dark);
+                        title_bar = Some((dark, system_dark));
                     }
 
                     if let Some(tray) = &tray {

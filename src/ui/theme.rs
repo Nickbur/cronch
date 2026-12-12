@@ -138,6 +138,20 @@ pub fn set_chrome(cx: &App, mode: AppearanceMode) {
     }));
 }
 
+/// Whether the Windows title bar has to be painted again, and how: dark when
+/// Cronch shows its dark theme. GPUI paints the title bar in the system theme
+/// when the window opens and again each time the system theme changes, so it is
+/// repainted whenever Cronch's theme (`dark`) or the system's (`system_dark`)
+/// differs from the pair it was last painted for (`painted_for`).
+#[cfg(any(windows, test))]
+pub fn title_bar_change(
+    dark: bool,
+    system_dark: bool,
+    painted_for: Option<(bool, bool)>,
+) -> Option<bool> {
+    (painted_for != Some((dark, system_dark))).then_some(dark)
+}
+
 /// Switch to `dark` (or light) mode and install Cronch's palette.
 pub fn apply(cx: &mut App, dark: bool) {
     Theme::change(
@@ -243,4 +257,42 @@ pub fn apply(cx: &mut App, dark: bool) {
         theme.radius = RADIUS_CONTROL;
         theme.radius_lg = RADIUS_PANEL;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_title_bar_is_painted_once_the_window_exists() {
+        assert_eq!(title_bar_change(false, true, None), Some(false));
+        assert_eq!(title_bar_change(true, true, None), Some(true));
+    }
+
+    #[test]
+    fn the_title_bar_follows_a_theme_picked_in_settings() {
+        assert_eq!(
+            title_bar_change(false, true, Some((true, true))),
+            Some(false)
+        );
+        assert_eq!(
+            title_bar_change(true, true, Some((false, true))),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn a_system_theme_change_repaints_a_pinned_title_bar() {
+        // GPUI painted it in the new system theme; Cronch stays light.
+        assert_eq!(
+            title_bar_change(false, true, Some((false, false))),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn nothing_changed_nothing_is_painted() {
+        assert_eq!(title_bar_change(false, true, Some((false, true))), None);
+        assert_eq!(title_bar_change(true, false, Some((true, false))), None);
+    }
 }
