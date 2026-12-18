@@ -21,6 +21,8 @@ env:
 jobs:
     build:
         name: Build (${{ matrix.os }})
+        # A pull request from develop holds what the push to develop has checked already.
+        if: github.event.pull_request.head.label != format('{0}:develop', github.repository_owner)
         strategy:
             fail-fast: false
             matrix:
