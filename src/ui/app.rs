@@ -10,6 +10,7 @@ use crate::scheduler::EngineHandle;
 use crate::shell::ShellCatalog;
 use crate::storage::Store;
 use crate::update;
+use crate::window_frame::Frame;
 use chrono::{DateTime, Utc};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
@@ -113,6 +114,18 @@ fn menus() -> Vec<Menu> {
     ]
 }
 
+/// Where the window was, in the settings table.
+const WINDOW_SETTING: &str = "window";
+
+pub fn kept_window(store: &Store) -> Option<Frame> {
+    let text = store.setting_get(WINDOW_SETTING).ok().flatten()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn keep_window(store: &Store, frame: Frame) -> anyhow::Result<()> {
+    store.setting_set(WINDOW_SETTING, &serde_json::to_string(&frame)?)
+}
+
 impl Workbench {
     #[expect(
         clippy::too_many_arguments,
@@ -191,6 +204,11 @@ impl Workbench {
             }
         });
 
+        cx.observe_window_bounds(window, |this, window, cx| this.window_moved(window, cx))
+            .detach();
+        cx.observe_window_display(window, |this, window, cx| this.window_moved(window, cx))
+            .detach();
+
         let notifications = notify::enabled(&store);
         let update_auto = update::auto_check_enabled(&store);
         let mut this = Self {
@@ -241,6 +259,8 @@ impl Workbench {
             install: update::install_kind(),
             update_found: None,
             update_status: UpdateStatus::Idle,
+            frame: None,
+            moved: false,
         };
         this.paused = this.engine.is_paused();
 
@@ -263,7 +283,19 @@ impl Workbench {
         this
     }
 
+    fn window_moved(&mut self, window: &Window, cx: &App) {
+        let frame = Frame::of(window, cx).or(self.frame);
+        self.moved |= frame != self.frame;
+        self.frame = frame;
+    }
+
     fn tick(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.moved)
+            && let Some(frame) = self.frame
+            && let Err(e) = keep_window(&self.store, frame)
+        {
+            log::warn!("the place of the window can't be kept: {e}");
+        }
         let mut changed = false;
 
         if self
@@ -622,5 +654,29 @@ mod tests {
             assert!(action_names(&menus[0]).contains(&action), "{action}");
         }
         assert!(action_names(&menus[2]).contains(&CloseWindow.name()));
+    }
+}
+
+#[cfg(test)]
+mod window_place_tests {
+    use super::{Frame, Store, WINDOW_SETTING, keep_window, kept_window};
+    use crate::window_frame::Fills;
+
+    #[test]
+    fn the_place_of_the_window_is_kept_for_the_next_start() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(kept_window(&store), None, "the first start");
+        let frame = Frame {
+            x: -1720.5,
+            y: 40.,
+            width: 1180.,
+            height: 780.,
+            fills: Fills::Desktop,
+            monitor: Some(u64::MAX),
+        };
+        keep_window(&store, frame).unwrap();
+        assert_eq!(kept_window(&store), Some(frame));
+        store.setting_set(WINDOW_SETTING, "{ damaged").unwrap();
+        assert_eq!(kept_window(&store), None);
     }
 }

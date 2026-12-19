@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+    - name: Security issue
+      url: https://github.com/Nickbur/cronch/security/advisories/new
+      about: Report it privately, never in a public issue.
+    - name: Something isn't clear
+      url: https://docs.burakov.net/cronch
+      about: The user guide has the settings, recipes and a troubleshooting page.
