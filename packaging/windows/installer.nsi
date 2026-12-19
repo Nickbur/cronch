@@ -456,6 +456,22 @@ SectionEnd
 {{unescape_newlines preinstall_section}}
 {{/if}}
 
+; Cronch: a copy that has quit is done with its data, but Windows needs a moment
+; longer to end the process and to let go of its file. Without the wait the
+; check below finds it, can't end what is already ending and gives up.
+!macro WaitForProcessToEnd
+  StrCpy $1 0
+  ${Do}
+    nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
+    Pop $R0
+    ${If} $R0 <> 0
+      ${ExitDo}
+    ${EndIf}
+    Sleep 100
+    IntOp $1 $1 + 1
+  ${LoopUntil} $1 >= 100
+!macroend
+
 !macro CheckIfAppIsRunning
   nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
   Pop $R0
@@ -493,8 +509,12 @@ Section Install
   ; Cronch: ask a running Cronch to quit the normal way first, so its jobs stop
   ; and their history rows close before the files are replaced. `--quit` waits
   ; up to 20 seconds; only a copy that doesn't answer reaches the check below.
-  IfFileExists "$INSTDIR\${MAINBINARYNAME}.exe" 0 +2
-    ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --quit'
+  ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --quit' $0
+    ${If} $0 = 0
+      !insertmacro WaitForProcessToEnd
+    ${EndIf}
+  ${EndIf}
 
   !insertmacro CheckIfAppIsRunning
 
@@ -614,8 +634,12 @@ FunctionEnd
 
 Section Uninstall
   ; Cronch: quit a running Cronch the normal way first, as the Install section does.
-  IfFileExists "$INSTDIR\${MAINBINARYNAME}.exe" 0 +2
-    ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --quit'
+  ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --quit' $0
+    ${If} $0 = 0
+      !insertmacro WaitForProcessToEnd
+    ${EndIf}
+  ${EndIf}
 
   !insertmacro CheckIfAppIsRunning
 

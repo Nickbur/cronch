@@ -300,9 +300,11 @@ binary (`resources` in `Cargo.toml`).
 - **Windows:** a per-user installer, made from `packaging/windows/installer.nsi`
     (cargo-packager's template with Cronch's changes, each marked `Cronch:`).
     It installs into `%LOCALAPPDATA%\Programs\Cronch` without administrator
-    rights, asks a running Cronch to quit with `cronch --quit` before it
-    replaces files, and its uninstaller removes the launch-at-login entry and
-    the notification registration. A new cargo-packager version means comparing
+    rights, asks a running Cronch to quit with `cronch --quit` and waits for
+    its process to end before it replaces files, and its uninstaller removes
+    the launch-at-login entry and the notification registration. Microsoft's
+    C++ runtime is inside the program (`.cargo/config.toml`), so Cronch starts
+    on a Windows that has none. A new cargo-packager version means comparing
     its template with this one.
 - **macOS:** `Cronch.app` and a `.dmg`, signed with a Developer ID Application
     certificate and notarized. Packaging for macOS needs that certificate,
