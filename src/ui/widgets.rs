@@ -6,9 +6,31 @@ use crate::ui::format::{Tone, display_output, status_tone, status_word};
 use crate::ui::theme::RADIUS_CONTROL;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{Icon, Theme};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{Disableable as _, Icon, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+/// A button with the hand that everything to be pressed has here. The
+/// component library gives it to links only.
+pub fn button(id: impl Into<ElementId>) -> Button {
+    Button::new(id).cursor_pointer()
+}
+
+/// The same for one that can't be pressed all the time: grey then, with the
+/// arrow.
+pub fn button_when(able: bool, id: impl Into<ElementId>) -> Button {
+    if able {
+        button(id)
+    } else {
+        Button::new(id).disabled(true)
+    }
+}
+
+pub fn switch(id: impl Into<ElementId>) -> Switch {
+    Switch::new(id).cursor_pointer()
+}
 
 /// A small muted caption above a field.
 pub fn field(
@@ -290,4 +312,61 @@ pub fn status_label(status: LastStatus, theme: &Theme) -> impl IntoElement {
         .text_color(color)
         .child(status_dot(color))
         .child(status_word(status))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{button, button_when, segment, switch};
+    use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+    use gpui_kit::*;
+    // The glob of GPUI brings a `test` of its own along.
+    use std::prelude::v1::test;
+
+    /// One of each thing to press, a row of 40 pixels for each.
+    struct Rows;
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = cx.theme();
+            let rows = [
+                button("new").label("New rule").into_any_element(),
+                button_when(true, "check")
+                    .label("Check now")
+                    .into_any_element(),
+                switch("enabled")
+                    .label("Enabled")
+                    .small()
+                    .into_any_element(),
+                segment("daily", "Daily", false, |_, _, _| {}, theme).into_any_element(),
+                button_when(false, "wait")
+                    .label("Check now")
+                    .into_any_element(),
+                div().child("Rules").into_any_element(),
+            ];
+            let row = |content| div().h(px(40.)).flex().items_start().child(content);
+            div().size_full().children(rows.map(row))
+        }
+    }
+
+    #[test]
+    fn the_pointer_is_a_hand_over_what_can_be_pressed() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let window = app.add_window(|_, _| Rows);
+        let mut cx = VisualTestContext::from_window(*window, &app);
+        cx.run_until_parked();
+        let mut pointer = |row: usize| {
+            let at = point(px(12.), px(40. * row as f32 + 8.));
+            cx.simulate_mouse_move(at, None, Modifiers::none());
+            cx.run_until_parked();
+            let state = app.read(App::debug_state);
+            let style = state["windows"][0]["cursor_style"].as_str();
+            style.unwrap_or("Arrow").to_string()
+        };
+        for row in 0..4 {
+            assert_eq!(pointer(row), "PointingHand", "row {row}");
+        }
+        assert_eq!(pointer(4), "Arrow", "a button that waits");
+        assert_eq!(pointer(5), "Arrow", "words");
+    }
 }

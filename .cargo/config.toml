@@ -1,0 +1,4 @@
+# The C++ runtime goes into the program: a Windows without Visual Studio or a
+# game has no vcruntime140.dll, and the program wouldn't start there.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

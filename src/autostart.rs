@@ -8,6 +8,14 @@ use std::path::Path;
 /// Passed when Cronch is launched at login so it starts hidden in the tray.
 pub const MINIMIZED_ARG: &str = "--minimized";
 
+/// Where Windows keeps each login item's on/off switch (the one Task Manager
+/// and Settings show), under `HKEY_CURRENT_USER`. auto-launch writes this
+/// item's value there when it turns the item on and leaves it when it turns
+/// it off, so `disable` takes it away too.
+#[cfg(any(windows, test))]
+const STARTUP_APPROVED: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
 fn builder() -> Result<AutoLaunch> {
     let exe = std::env::current_exe().context("resolve current exe path")?;
     let exe = exe.to_string_lossy().to_string();
@@ -78,7 +86,38 @@ pub fn enable() -> Result<()> {
 }
 
 pub fn disable() -> Result<()> {
-    builder()?.disable().context("disable login autostart")
+    let item = builder()?;
+    item.disable().context("disable login autostart")?;
+    #[cfg(windows)]
+    forget_approval(approval_value(&item)).context("remove the login item's switch")?;
+    Ok(())
+}
+
+/// The name of this item's value under [`STARTUP_APPROVED`]: auto-launch
+/// names it like the Run value.
+#[cfg(any(windows, test))]
+fn approval_value(item: &AutoLaunch) -> &str {
+    item.get_app_name()
+}
+
+/// Take `name` out of [`STARTUP_APPROVED`]; a key or value that isn't there
+/// is fine.
+#[cfg(windows)]
+fn forget_approval(name: &str) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+    let key = match RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(STARTUP_APPROVED, KEY_SET_VALUE)
+    {
+        Ok(key) => key,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    match key.delete_value(name) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        outcome => outcome,
+    }
 }
 
 pub fn is_enabled() -> bool {
@@ -89,8 +128,19 @@ pub fn is_enabled() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_translocated, on_read_only_volume};
+    use super::{builder, is_translocated, on_read_only_volume};
     use std::path::Path;
+
+    #[test]
+    fn turning_off_clears_the_switch_auto_launch_wrote_for_this_item() {
+        // The key auto-launch writes the switch under, and the name it gives
+        // the value: the Run value's.
+        assert!(super::STARTUP_APPROVED.eq_ignore_ascii_case(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+        ));
+        let item = builder().unwrap();
+        assert_eq!(super::approval_value(&item), crate::config::APP_NAME);
+    }
 
     #[test]
     fn a_translocated_copy_is_recognised_on_macos_only() {

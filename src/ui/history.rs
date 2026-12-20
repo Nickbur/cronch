@@ -4,11 +4,11 @@ use super::Workbench;
 use super::format::{fmt_duration, fmt_stamp, run_status, status_word};
 use super::state::{InspectorTab, View};
 use super::theme::tabular_numbers;
-use super::widgets::{divider, status_color, status_dot, status_label};
+use super::widgets::{button, divider, status_color, status_dot, status_label};
 use crate::storage::RecentRun;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{Sizable, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -65,7 +65,7 @@ impl Workbench {
                         ),
                 )
                 .child(
-                    Button::new("history-settings")
+                    button("history-settings")
                         .icon(IconName::Settings)
                         .ghost()
                         .small()
@@ -228,7 +228,7 @@ impl Workbench {
                         ),
                 )
                 .child(
-                    Button::new("open-rule")
+                    button("open-rule")
                         .label("Open rule")
                         .icon(IconName::SquareTerminal)
                         .compact()
@@ -299,7 +299,7 @@ impl Workbench {
                             )
                             .when(!is_running, |el| {
                                 el.child(
-                                    Button::new("copy-history-output")
+                                    button("copy-history-output")
                                         .icon(IconName::Copy)
                                         .ghost()
                                         .small()

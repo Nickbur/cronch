@@ -20,6 +20,7 @@ use crate::scheduler::EngineHandle;
 use crate::shell::ShellCatalog;
 use crate::storage::{RecentRun, Store};
 use crate::update::Install;
+use crate::window_frame::Frame;
 use chrono::{DateTime, Utc};
 use editor::EditorDraft;
 use gpui_kit::component::input::{InputState, TextareaState};
@@ -94,6 +95,10 @@ pub struct Workbench {
     pub(crate) install: Install,
     pub(crate) update_found: Option<String>,
     pub(crate) update_status: UpdateStatus,
+
+    /// Where the window stands, and whether it isn't written down yet.
+    pub(crate) frame: Option<Frame>,
+    pub(crate) moved: bool,
 
     /// Content fingerprints, so a list is only redrawn when it really changed.
     pub(crate) rules_sig: u64,

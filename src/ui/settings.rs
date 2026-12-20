@@ -6,7 +6,7 @@ use super::format::{counted, parse_count, tray_area};
 use super::platform;
 use super::state::{AppearanceMode, Notice, StatusLine, UpdateStatus, update_line};
 use super::theme::{self, RADIUS_CONTROL};
-use super::widgets::{divider, section_title, segment, setting_row};
+use super::widgets::{button, button_when, divider, section_title, segment, setting_row, switch};
 use crate::autostart;
 use crate::model::{LastStatus, Rule};
 use crate::notify;
@@ -15,10 +15,9 @@ use crate::storage::Store;
 use crate::update::{self, Install};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable as _, Sizable, Theme};
+use gpui_kit::component::{Sizable, Theme};
 use gpui_kit::*;
 use std::path::Path;
 
@@ -143,7 +142,7 @@ impl Workbench {
                     "Start Cronch hidden in the {} when you sign in, so schedules keep running.",
                     tray_area()
                 ),
-                Switch::new("autostart")
+                switch("autostart")
                     .checked(self.autostart)
                     .small()
                     .on_change(cx.listener(|this, on, _, cx| this.set_autostart(*on, cx))),
@@ -154,7 +153,7 @@ impl Workbench {
             .child(setting_row(
                 "Show notifications",
                 "Each rule picks when it notifies you, under Advanced in the editor. Off silences every rule.",
-                Switch::new("notifications")
+                switch("notifications")
                     .checked(self.notifications)
                     .small()
                     .on_change(cx.listener(|this, on, _, cx| this.set_notifications(*on, cx))),
@@ -163,7 +162,7 @@ impl Workbench {
             .child(setting_row(
                 "Test",
                 "Shows a notification now, so you can see whether your system lets Cronch's notifications through.",
-                Button::new("test-notification")
+                button("test-notification")
                     .label("Send a test notification")
                     .icon(IconName::Bell)
                     .small()
@@ -175,7 +174,7 @@ impl Workbench {
             .child(setting_row(
                 "Check for updates automatically",
                 "Once a day, Cronch asks GitHub whether a newer version is out. With this off, Cronch never goes online by itself.",
-                Switch::new("update-check")
+                switch("update-check")
                     .checked(self.update_auto)
                     .small()
                     .on_change(cx.listener(|this, on, _, cx| this.set_update_auto(*on, cx))),
@@ -208,7 +207,7 @@ impl Workbench {
                             .child("days"),
                     )
                     .child(
-                        Button::new("apply-retention")
+                        button("apply-retention")
                             .label("Apply")
                             .small()
                             .on_click(cx.listener(|this, _, _, cx| this.apply_retention(cx))),
@@ -224,7 +223,7 @@ impl Workbench {
                     .h_flex()
                     .gap_2()
                     .child(
-                        Button::new("export-rules")
+                        button("export-rules")
                             .label("Export")
                             .icon(IconName::ArrowUpFromLine)
                             .small()
@@ -233,7 +232,7 @@ impl Workbench {
                             })),
                     )
                     .child(
-                        Button::new("import-rules")
+                        button("import-rules")
                             .label("Import")
                             .icon(IconName::ArrowDownToLine)
                             .small()
@@ -269,21 +268,21 @@ impl Workbench {
                             ),
                     )
                     .child(
-                        Button::new("open-docs")
+                        button("open-docs")
                             .label("User guide")
                             .icon(IconName::BookOpen)
                             .small()
                             .on_click(|_, _, _| platform::open_url(DOCS_URL)),
                     )
                     .child(
-                        Button::new("open-notices")
+                        button("open-notices")
                             .label("Open-source licenses")
                             .small()
                             .ghost()
                             .on_click(|_, _, _| platform::open_url(&notices_url())),
                     )
                     .child(
-                        Button::new("quit-app")
+                        button("quit-app")
                             .label("Quit Cronch")
                             .small()
                             .ghost()
@@ -317,7 +316,7 @@ impl Workbench {
                                     .child(data_dir.clone()),
                             )
                             .child(
-                                Button::new("copy-data-dir")
+                                button("copy-data-dir")
                                     .icon(IconName::Copy)
                                     .ghost()
                                     .small()
@@ -338,7 +337,7 @@ impl Workbench {
                     .text_color(theme.muted_foreground)
                     .child("Made by burakov")
                     .child(
-                        Button::new("open-burakov")
+                        button("open-burakov")
                             .label("burakov.net")
                             .link()
                             .small()
@@ -437,7 +436,7 @@ impl Workbench {
         if let UpdateStatus::Available(available) = &self.update_status {
             let page = update::release_page(&available.version);
             row = row.child(
-                Button::new("update-notes")
+                button("update-notes")
                     .label("What's new")
                     .small()
                     .ghost()
@@ -446,7 +445,7 @@ impl Workbench {
             row =
                 row.child(if self.install == Install::Installer {
                     let available = available.as_ref().clone();
-                    Button::new("update-install")
+                    button("update-install")
                         .label("Install and restart")
                         .icon(IconName::ArrowDownToLine)
                         .small()
@@ -458,7 +457,7 @@ impl Workbench {
                     // A portable copy or a package manager's folder updates the
                     // way it was installed; the release page has every download.
                     let page = update::release_page(&available.version);
-                    Button::new("update-download")
+                    button("update-download")
                         .label("Download")
                         .icon(IconName::ArrowDownToLine)
                         .small()
@@ -466,10 +465,9 @@ impl Workbench {
                 });
         } else {
             row = row.child(
-                Button::new("update-check-now")
+                button_when(!busy, "update-check-now")
                     .label("Check now")
                     .small()
-                    .disabled(busy)
                     .on_click(cx.listener(|this, _, _, cx| this.check_for_update(cx))),
             );
         }

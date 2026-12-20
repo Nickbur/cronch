@@ -14,6 +14,7 @@ mod storage;
 mod tray;
 mod ui;
 mod update;
+mod window_frame;
 
 use anyhow::Result;
 use gpui_kit::assets::AllAssets;
@@ -30,6 +31,7 @@ use tray_icon::TrayIconEvent;
 use tray_icon::menu::MenuEvent;
 use ui::state::AppearanceMode;
 use ui::{Workbench, app, platform, theme};
+use window_frame::Opening;
 
 /// The log file is rotated (one previous file kept) once it passes this size.
 const LOG_ROTATE_BYTES: u64 = 1024 * 1024;
@@ -297,6 +299,7 @@ fn main() -> Result<()> {
             .unwrap_or_default(),
     );
 
+    let window = app::kept_window(&store);
     let ui_store = store.clone();
     let ui_engine = engine.clone();
     let ui_catalog = catalog.clone();
@@ -344,8 +347,10 @@ fn main() -> Result<()> {
             };
 
             let window_handle: WindowSlot = Rc::new(RefCell::new(None));
+            let opening = Opening::new(window, size(px(1180.), px(780.)), cx);
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(None, size(px(1180.), px(780.)), cx)),
+                window_bounds: Some(opening.bounds),
+                display_id: opening.display,
                 window_min_size: Some(size(px(940.), px(600.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(config::APP_NAME.into()),

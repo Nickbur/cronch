@@ -11,16 +11,15 @@ use super::platform;
 use super::state::{InspectorTab, Notice, View, filter_rules, rule_status_word, shell_missing};
 use super::theme::{RADIUS_CONTROL, tabular_numbers};
 use super::widgets::{
-    code_input, divider, empty, field, field_hint, segment, setting_row, status_color, status_dot,
-    status_label, tab,
+    button, code_input, divider, empty, field, field_hint, segment, setting_row, status_color,
+    status_dot, status_label, switch, tab,
 };
 use crate::model::{LastStatus, NotifyPolicy, OverlapPolicy, Rule, ShellKind};
 use chrono::Utc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, Textarea};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Icon, Sizable, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -173,7 +172,7 @@ impl Workbench {
                         ),
                 )
                 .child(
-                    Button::new("add-rule")
+                    button("add-rule")
                         .label("New")
                         .icon(IconName::Plus)
                         .ghost()
@@ -228,7 +227,7 @@ impl Workbench {
                             .items_center()
                             .gap_2()
                             .child(
-                                Button::new("first-run-settings")
+                                button("first-run-settings")
                                     .label("Settings")
                                     .small()
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -236,7 +235,7 @@ impl Workbench {
                                     })),
                             )
                             .child(
-                                Button::new("first-run-dismiss")
+                                button("first-run-dismiss")
                                     .label("Dismiss")
                                     .small()
                                     .ghost()
@@ -276,7 +275,7 @@ impl Workbench {
                     )
                     .child(
                         div().pt_1().h_flex().items_center().gap_2().child(
-                            Button::new("crash-dismiss")
+                            button("crash-dismiss")
                                 .label("Dismiss")
                                 .small()
                                 .ghost()
@@ -316,7 +315,7 @@ impl Workbench {
                     )
                     .child(
                         div().pt_2().h_flex().child(
-                            Button::new("empty-add")
+                            button("empty-add")
                                 .label("New rule")
                                 .icon(IconName::Plus)
                                 .primary()
@@ -346,7 +345,7 @@ impl Workbench {
                     )
                     .child(
                         div().pt_2().h_flex().child(
-                            Button::new("clear-search")
+                            button("clear-search")
                                 .label("Clear search")
                                 .small()
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -479,7 +478,7 @@ impl Workbench {
                 title,
                 body,
                 Some(
-                    Button::new("no-selection-add")
+                    button("no-selection-add")
                         .label("New rule")
                         .icon(IconName::Plus)
                         .primary()
@@ -530,7 +529,7 @@ impl Workbench {
                         ),
                 )
                 .child(
-                    Button::new("run-now")
+                    button("run-now")
                         .label("Run now")
                         .icon(IconName::Play)
                         .primary()
@@ -539,7 +538,7 @@ impl Workbench {
                         .on_click(cx.listener(|this, _, _, cx| this.run_now(cx))),
                 )
                 .child(
-                    Button::new("edit-rule")
+                    button("edit-rule")
                         .icon(IconName::Pencil)
                         .ghost()
                         .tooltip("Edit rule")
@@ -548,7 +547,7 @@ impl Workbench {
                         })),
                 )
                 .child(
-                    Button::new("delete-rule")
+                    button("delete-rule")
                         .icon(IconName::Trash)
                         .ghost()
                         .tooltip("Delete rule")
@@ -583,7 +582,7 @@ impl Workbench {
                     }),
                 ))
                 .child(
-                    Switch::new("rule-enabled")
+                    switch("rule-enabled")
                         .checked(enabled)
                         .label("Enabled")
                         .small()
@@ -633,7 +632,7 @@ impl Workbench {
                         .justify_between()
                         .child(label("Command", theme))
                         .child(
-                            Button::new("copy-command")
+                            button("copy-command")
                                 .icon(IconName::Copy)
                                 .ghost()
                                 .small()
@@ -810,7 +809,7 @@ impl Workbench {
                 .pt_4()
                 .h_flex()
                 .child(
-                    Button::new("edit-rule-bottom")
+                    button("edit-rule-bottom")
                         .label("Edit rule")
                         .icon(IconName::Pencil)
                         .on_click(cx.listener(|this, _, window, cx| this.start_edit(window, cx))),
@@ -846,13 +845,13 @@ impl Workbench {
                     )),
             )
             .child(
-                Button::new("cancel-delete")
+                button("cancel-delete")
                     .label("Cancel")
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_delete(cx))),
             )
             .child(
-                Button::new("confirm-delete")
+                button("confirm-delete")
                     .label("Delete")
                     .danger()
                     .small()
@@ -945,7 +944,7 @@ impl Workbench {
                         ))
                         .child(
                             div().pt_2().h_flex().child(
-                                Button::new("run-from-empty")
+                                button("run-from-empty")
                                     .label("Run now")
                                     .icon(IconName::Play)
                                     .small()
@@ -1034,7 +1033,7 @@ impl Workbench {
                             )
                             .child(div().flex_1())
                             .child(
-                                Button::new("copy-output")
+                                button("copy-output")
                                     .icon(IconName::Copy)
                                     .ghost()
                                     .small()
@@ -1107,13 +1106,13 @@ impl Workbench {
                         .child(hint("Changes apply when you save.", theme)),
                 )
                 .child(
-                    Button::new("cancel-edit")
+                    button("cancel-edit")
                         .label("Cancel")
                         .tooltip("Discard changes (Esc)")
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
                 )
                 .child(
-                    Button::new("save-edit")
+                    button("save-edit")
                         .label(if editing { "Save" } else { "Create" })
                         .primary()
                         .tooltip(format!("Save ({})", shortcut("Enter")))
@@ -1165,7 +1164,7 @@ impl Workbench {
                                         .text_color(theme.muted_foreground)
                                         .child("Commands for backups, cleanup and checks:")
                                         .child(
-                                            Button::new("open-recipes")
+                                            button("open-recipes")
                                                 .label("Recipes")
                                                 .link()
                                                 .small()
@@ -1178,7 +1177,7 @@ impl Workbench {
                         .child(setting_row(
                             "Enabled",
                             "Runs on its schedule.",
-                            Switch::new("draft-enabled")
+                            switch("draft-enabled")
                                 .checked(draft.enabled)
                                 .small()
                                 .on_change(cx.listener(|this, on, _, cx| {
@@ -1359,7 +1358,7 @@ impl Workbench {
             .child(setting_row(
                 "Catch up missed runs",
                 "If a scheduled time passes while the computer sleeps or Cronch is closed, run once when it's back.",
-                Switch::new("draft-catch-up")
+                switch("draft-catch-up")
                     .checked(draft.catch_up)
                     .small()
                     .on_change(cx.listener(|this, on, _, cx| {
