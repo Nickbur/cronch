@@ -20,10 +20,10 @@ use crate::shell::ShellCatalog;
 use crate::storage::Store;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration as StdDuration, Instant};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
 /// How late a fire time may be and still count as on time rather than missed.
@@ -61,6 +61,25 @@ fn record_skip(store: &Store, rule: &Rule, due: DateTime<Utc>, trigger: &str, re
     }
 }
 
+/// What became of a request to run a rule: Run now hears it back, so the
+/// window says what really happened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fired {
+    Started,
+    /// Queue policy: it starts when the run in flight ends.
+    Queued,
+    /// Skip policy: a run was still going.
+    Busy,
+    /// Queue policy: a run was already waiting.
+    QueueFull,
+    /// The rule is switched off.
+    Off,
+    /// The rule doesn't exist (any more).
+    Gone,
+    /// The run couldn't be recorded, so it didn't start (the log says why).
+    Error,
+}
+
 pub enum Ctrl {
     /// Load all rules at boot: missed runs catch up per rule.
     StartupLoad,
@@ -69,7 +88,8 @@ pub enum Ctrl {
     /// Reload one rule (after an edit or toggle), without catch-up.
     ReloadRule(Uuid),
     RemoveRule(Uuid),
-    RunNow(Uuid),
+    /// Run a rule now; the answer goes back on the sender.
+    RunNow(Uuid, oneshot::Sender<Fired>),
     PauseAll,
     ResumeAll,
 }
@@ -123,8 +143,12 @@ impl EngineHandle {
     pub fn remove_rule(&self, id: Uuid) {
         self.send(Ctrl::RemoveRule(id));
     }
-    pub fn run_now(&self, id: Uuid) {
-        self.send(Ctrl::RunNow(id));
+    /// Run a rule now, as its overlap policy allows. The receiver gets what
+    /// happened; it errs when the engine couldn't take the request.
+    pub fn run_now(&self, id: Uuid) -> oneshot::Receiver<Fired> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Ctrl::RunNow(id, reply));
+        answer
     }
     pub fn pause_all(&self) {
         self.send(Ctrl::PauseAll);
@@ -180,10 +204,12 @@ impl Engine {
         // time, so a cosmetic edit, a toggle or a manual run never shifts the
         // schedule. On first load use the time the previous session stored,
         // which is also how a run that was due while the app was off is found.
+        let unchanged = self
+            .rules
+            .get(&id)
+            .is_some_and(|old| old.enabled && old.schedule == rule.schedule);
         let kept = match self.rules.get(&id) {
-            Some(old) if old.enabled && old.schedule == rule.schedule => {
-                self.armed.get(&id).copied()
-            }
+            Some(_) if unchanged => self.armed.get(&id).copied(),
             Some(_) => None,
             // For cron, only if the stored time is an occurrence of the
             // expression as read now (a time stored by an earlier version under
@@ -229,11 +255,18 @@ impl Engine {
                 // now to make up for it, `skipped` when it is dropped instead.
                 let mut missed = None;
                 let mut skipped = None;
+                // The engine is done with a one-time occurrence once it ran,
+                // was skipped or expired: it is no longer armed, nor stored for
+                // the next start. Only one still armed can have been missed
+                // (Expired stays final, whatever catch-up says later). A rule
+                // new to the engine, switched back on or rescheduled finds its
+                // time passed.
+                let once_handled = kept.is_none() && (mode != Missed::Reload || unchanged);
                 let next = match &rule.schedule {
                     Schedule::Once { at } => {
                         if *at > now {
                             Some(*at)
-                        } else if rule.once_pending() {
+                        } else if rule.once_pending() && !once_handled {
                             // Its one occurrence passed without a run: missed.
                             if fire_now(*at) {
                                 missed = Some(*at);
@@ -303,6 +336,19 @@ impl Engine {
         if expired {
             let _ = self.store.set_status(id, LastStatus::Expired);
             rule.last_status = LastStatus::Expired;
+        } else if rule.last_status == LastStatus::Expired && next.is_some() {
+            // Rescheduled after it expired: the status goes back to how its
+            // last run went, so "Expired" doesn't sit next to a coming run.
+            let status = self
+                .store
+                .last_outcome(id)
+                .unwrap_or_else(|e| {
+                    log::warn!("cannot read the last run of '{}': {e}", rule.name);
+                    None
+                })
+                .unwrap_or(LastStatus::Never);
+            let _ = self.store.set_status(id, status);
+            rule.last_status = status;
         }
         match next {
             Some(t) => {
@@ -362,35 +408,36 @@ impl Engine {
         }
     }
 
-    fn fire(&mut self, id: Uuid, trigger: &'static str) {
+    fn fire(&mut self, id: Uuid, trigger: &'static str) -> Fired {
         let rule = match self.rules.get(&id) {
             Some(r) => r.clone(),
-            None => return,
+            None => return Fired::Gone,
         };
         if !rule.enabled {
-            return;
+            return Fired::Off;
         }
         if self.running.get(&id).copied().unwrap_or(0) > 0 {
             match rule.overlap {
                 OverlapPolicy::Skip => {
                     // The rule keeps showing "Running" for the run in flight.
                     record_skip(&self.store, &rule, Utc::now(), trigger, SKIP_BUSY);
-                    return;
+                    return Fired::Busy;
                 }
                 OverlapPolicy::Queue => {
                     // At most one run waits per rule; a further one is skipped.
-                    if !self.pending.insert(id) {
-                        record_skip(&self.store, &rule, Utc::now(), trigger, SKIP_QUEUE_FULL);
+                    if self.pending.insert(id) {
+                        return Fired::Queued;
                     }
-                    return;
+                    record_skip(&self.store, &rule, Utc::now(), trigger, SKIP_QUEUE_FULL);
+                    return Fired::QueueFull;
                 }
                 OverlapPolicy::Parallel => {}
             }
         }
-        self.spawn_job(rule, trigger);
+        self.spawn_job(rule, trigger)
     }
 
-    fn spawn_job(&mut self, rule: Rule, trigger: &'static str) {
+    fn spawn_job(&mut self, rule: Rule, trigger: &'static str) -> Fired {
         let id = rule.id;
         let now = Utc::now();
         let running_count = self.running.get(&id).copied().unwrap_or(0);
@@ -400,7 +447,7 @@ impl Engine {
             Err(e) => {
                 log::error!("begin_run failed: {e}");
                 self.decrement_running(&id);
-                return;
+                return Fired::Error;
             }
         };
         let _ = self.store.mark_running(id, now);
@@ -429,6 +476,7 @@ impl Engine {
                 })
                 .await;
         });
+        Fired::Started
     }
 
     /// Drop every queued run, recording each in its rule's history as skipped.
@@ -610,13 +658,22 @@ impl Engine {
                     }
                 }
             }
-            Ctrl::RunNow(id) => {
-                if let Ok(Some(rule)) = self.store.get_rule(id) {
-                    self.rules.insert(id, rule);
-                    // Route through fire() so manual runs respect the rule's
-                    // enabled flag and overlap policy (Skip/Queue/Parallel).
-                    self.fire(id, "manual");
-                }
+            Ctrl::RunNow(id, reply) => {
+                let fired = match self.store.get_rule(id) {
+                    Ok(Some(rule)) => {
+                        self.rules.insert(id, rule);
+                        // Route through fire() so manual runs respect the rule's
+                        // enabled flag and overlap policy (Skip/Queue/Parallel).
+                        self.fire(id, "manual")
+                    }
+                    Ok(None) => Fired::Gone,
+                    Err(e) => {
+                        log::error!("get_rule failed: {e}");
+                        Fired::Error
+                    }
+                };
+                // Nobody may be listening any more (the window was closed).
+                let _ = reply.send(fired);
             }
             Ctrl::PauseAll => {
                 self.set_paused(true);
@@ -749,6 +806,65 @@ impl Engine {
             }
         }
         log::info!("scheduler engine stopped");
+    }
+}
+
+/// The engine on a thread of its own, with its own tokio runtime.
+pub struct EngineThread {
+    pub handle: EngineHandle,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl EngineThread {
+    /// Start the engine; returns once it takes commands.
+    pub fn spawn(
+        store: Store,
+        catalog: Arc<ShellCatalog>,
+        base_env: Arc<BaseEnv>,
+        notifier: Notifier,
+    ) -> anyhow::Result<EngineThread> {
+        let (handle_tx, handle_rx) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("cronch-engine".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .build()
+                    .expect("build tokio runtime");
+                rt.block_on(async move {
+                    let (handle, fut) = create(store, catalog, base_env, notifier);
+                    let _ = handle_tx.send(handle);
+                    fut.await;
+                });
+                // Bounded, unlike dropping the runtime: on Windows a pipe still
+                // held by a job's background process keeps a blocking read
+                // thread busy, and an unbounded wait would hang quitting.
+                rt.shutdown_timeout(StdDuration::from_secs(2));
+            })?;
+        let handle = handle_rx
+            .recv()
+            .map_err(|_| anyhow::anyhow!("the scheduler stopped before it started"))?;
+        Ok(EngineThread {
+            handle,
+            thread: Mutex::new(Some(thread)),
+        })
+    }
+
+    /// Stop the engine and wait until it has stopped the jobs still running
+    /// and closed their history rows: at most the engine's 5 s for its jobs
+    /// and 2 s for the runtime. Calling it again returns at once.
+    pub fn stop(&self) {
+        self.handle.shutdown();
+        let thread = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(thread) = thread
+            && thread.join().is_err()
+        {
+            log::error!("the scheduler thread panicked");
+        }
     }
 }
 
@@ -1412,6 +1528,204 @@ mod tests {
             waited += StdDuration::from_millis(100);
         }
         stop(handle, jh).await;
+    }
+
+    #[test]
+    fn stopping_the_engine_thread_waits_for_its_jobs() {
+        let store = Store::open_in_memory().unwrap();
+        let mut rule = rule(LONG_CMD, Schedule::Interval { seconds: 3600 });
+        rule.timeout_secs = 0;
+        store.upsert_rule(&rule).unwrap();
+        let env = BaseEnv::resolve();
+        let (notifier, _) = Notifier::recording();
+        let engine = EngineThread::spawn(
+            store.clone(),
+            Arc::new(ShellCatalog::detect(&env)),
+            Arc::new(env),
+            notifier,
+        )
+        .unwrap();
+        drop(engine.handle.run_now(rule.id));
+        let started = Instant::now();
+        while store.list_runs(rule.id, 1).unwrap().is_empty() {
+            assert!(started.elapsed() < StdDuration::from_secs(5));
+            std::thread::sleep(StdDuration::from_millis(20));
+        }
+
+        engine.stop();
+        let runs = store.list_runs(rule.id, 10).unwrap();
+        assert_eq!(
+            runs[0].status,
+            Some(LastStatus::Cancelled),
+            "the job is stopped and recorded before stop returns"
+        );
+        let again = Instant::now();
+        engine.stop();
+        assert!(again.elapsed() < StdDuration::from_millis(100));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn run_now_answers_with_what_became_of_the_run() {
+        let store = Store::open_in_memory().unwrap();
+        let mut queued = rule(LONG_CMD, Schedule::Interval { seconds: 3600 });
+        queued.timeout_secs = 0;
+        queued.overlap = OverlapPolicy::Queue;
+        let mut skipping = queued.clone();
+        skipping.id = Uuid::new_v4();
+        skipping.overlap = OverlapPolicy::Skip;
+        let mut off = rule(ECHO_CMD, Schedule::Interval { seconds: 3600 });
+        off.enabled = false;
+        for r in [&queued, &skipping, &off] {
+            store.upsert_rule(r).unwrap();
+        }
+
+        let (handle, jh) = start(&store);
+        assert_eq!(handle.run_now(queued.id).await, Ok(Fired::Started));
+        assert_eq!(handle.run_now(queued.id).await, Ok(Fired::Queued));
+        assert_eq!(handle.run_now(queued.id).await, Ok(Fired::QueueFull));
+        assert_eq!(handle.run_now(skipping.id).await, Ok(Fired::Started));
+        assert_eq!(handle.run_now(skipping.id).await, Ok(Fired::Busy));
+        assert_eq!(handle.run_now(off.id).await, Ok(Fired::Off));
+        assert_eq!(handle.run_now(Uuid::new_v4()).await, Ok(Fired::Gone));
+        stop(handle, jh).await;
+    }
+
+    /// A one-time rule whose time comes while a run of it started by hand is
+    /// still going: the occurrence is skipped, and that is the end of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_once_occurrence_skipped_for_a_running_job_is_used_up() {
+        let store = Store::open_in_memory().unwrap();
+        let mut rule = rule(LONG_CMD, Schedule::Interval { seconds: 3600 });
+        rule.timeout_secs = 0;
+        store.upsert_rule(&rule).unwrap();
+
+        let (handle, jh) = start(&store);
+        handle.startup_load();
+        let _ = handle.run_now(rule.id).await;
+        rule.schedule = Schedule::Once {
+            at: Utc::now() + ChronoDuration::milliseconds(700),
+        };
+        store.upsert_rule(&rule).unwrap();
+        handle.reload_rule(rule.id);
+        tokio::time::sleep(StdDuration::from_millis(1500)).await;
+        let (_, skips) = runs_and_skips(&store, rule.id);
+        assert_eq!(skips.len(), 1);
+        assert!(skips[0].stderr.contains(SKIP_BUSY));
+
+        // A cosmetic edit, then a pause and a resume: still nothing to make up.
+        rule.name = "renamed".into();
+        store.upsert_rule(&rule).unwrap();
+        handle.reload_rule(rule.id);
+        handle.pause_all();
+        handle.resume_all();
+        tokio::time::sleep(StdDuration::from_millis(300)).await;
+        assert_ne!(
+            store.get_rule(rule.id).unwrap().unwrap().last_status,
+            LastStatus::Expired
+        );
+        stop(handle, jh).await;
+
+        // The next start: no catch-up, no second skip.
+        let (handle, jh) = start(&store);
+        handle.startup_load();
+        tokio::time::sleep(StdDuration::from_millis(500)).await;
+        stop(handle, jh).await;
+        let (runs, skips) = runs_and_skips(&store, rule.id);
+        assert_eq!(runs.len(), 1, "only the run started by hand");
+        assert_eq!(skips.len(), 1);
+        assert_eq!(store.get_rule(rule.id).unwrap().unwrap().next_run, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn expired_stays_final_when_catch_up_is_turned_on_later() {
+        let store = Store::open_in_memory().unwrap();
+        let at = Utc::now() - ChronoDuration::hours(1);
+        let mut rule = rule(ECHO_CMD, Schedule::Once { at });
+        rule.catch_up = false;
+        rule.next_run = Some(at);
+        store.upsert_rule(&rule).unwrap();
+
+        let (handle, jh) = start(&store);
+        handle.startup_load();
+        tokio::time::sleep(StdDuration::from_millis(300)).await;
+        rule.catch_up = true;
+        store.upsert_rule(&rule).unwrap();
+        handle.reload_rule(rule.id);
+        tokio::time::sleep(StdDuration::from_millis(300)).await;
+        stop(handle, jh).await;
+
+        let (handle, jh) = start(&store);
+        handle.startup_load();
+        tokio::time::sleep(StdDuration::from_millis(500)).await;
+        stop(handle, jh).await;
+
+        let (runs, skips) = runs_and_skips(&store, rule.id);
+        assert!(runs.is_empty(), "an expired rule never runs");
+        assert_eq!(skips.len(), 1);
+        let got = store.get_rule(rule.id).unwrap().unwrap();
+        assert_eq!(got.last_status, LastStatus::Expired);
+        assert_eq!(got.next_run, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rescheduling_an_expired_rule_brings_its_last_status_back() {
+        let store = Store::open_in_memory().unwrap();
+        let at = Utc::now() - ChronoDuration::hours(1);
+        let mut rule = rule(FAIL_CMD, Schedule::Once { at });
+        rule.catch_up = false;
+        rule.next_run = Some(at);
+        store.upsert_rule(&rule).unwrap();
+        // It failed once, run by hand before its time.
+        let run = store
+            .begin_run(rule.id, at - ChronoDuration::hours(1), "manual")
+            .unwrap();
+        store
+            .finish_run(run, at, Some(3), LastStatus::Failed, "", "")
+            .unwrap();
+
+        let (handle, jh) = start(&store);
+        handle.startup_load();
+        tokio::time::sleep(StdDuration::from_millis(300)).await;
+        assert_eq!(
+            store.get_rule(rule.id).unwrap().unwrap().last_status,
+            LastStatus::Expired
+        );
+
+        let next = Utc::now() + ChronoDuration::hours(1);
+        rule.schedule = Schedule::Once { at: next };
+        store.upsert_rule(&rule).unwrap();
+        handle.reload_rule(rule.id);
+        tokio::time::sleep(StdDuration::from_millis(300)).await;
+        stop(handle, jh).await;
+
+        let got = store.get_rule(rule.id).unwrap().unwrap();
+        assert_eq!(got.last_status, LastStatus::Failed);
+        assert_eq!(got.next_run, Some(next));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_past_once_rule_switched_back_on_expires() {
+        let store = Store::open_in_memory().unwrap();
+        let at = Utc::now() + ChronoDuration::milliseconds(300);
+        let mut rule = rule(ECHO_CMD, Schedule::Once { at });
+        rule.enabled = false;
+        store.upsert_rule(&rule).unwrap();
+
+        let (handle, jh) = start(&store);
+        handle.startup_load();
+        tokio::time::sleep(StdDuration::from_millis(600)).await;
+        rule.enabled = true;
+        store.upsert_rule(&rule).unwrap();
+        handle.reload_rule(rule.id);
+        tokio::time::sleep(StdDuration::from_millis(300)).await;
+        stop(handle, jh).await;
+
+        let (runs, _) = runs_and_skips(&store, rule.id);
+        assert!(runs.is_empty(), "a reload never fires for the past");
+        assert_eq!(
+            store.get_rule(rule.id).unwrap().unwrap().last_status,
+            LastStatus::Expired
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

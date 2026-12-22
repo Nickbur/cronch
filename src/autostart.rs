@@ -126,6 +126,63 @@ pub fn is_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// Point a login item that is on at this copy when it names another one:
+/// Cronch was moved (a portable folder, the app dragged elsewhere) or an
+/// older version wrote it differently, and the next login would start
+/// nothing. Returns whether it was written again. A login item that already
+/// matches is left alone: macOS tells the user about every one written.
+pub fn refresh() -> Result<bool> {
+    if runs_from_read_only_place() || !is_enabled() {
+        return Ok(false);
+    }
+    let exe = std::env::current_exe().context("resolve current exe path")?;
+    let exe = exe.to_string_lossy();
+    if registered_entry().is_some_and(|entry| !is_stale(&entry, &exe)) {
+        return Ok(false);
+    }
+    builder()?.enable().context("write the login item again")?;
+    Ok(true)
+}
+
+/// Whether the login item `entry` (the Run value on Windows, the LaunchAgent
+/// on macOS, as auto-launch writes them) doesn't start `exe` hidden, or on
+/// macOS doesn't name Cronch as its owner.
+fn is_stale(entry: &str, exe: &str) -> bool {
+    if cfg!(windows) {
+        entry != format!("\"{exe}\" {MINIMIZED_ARG}")
+    } else {
+        !entry.contains(&format!(
+            "<string>{exe}</string><string>{MINIMIZED_ARG}</string>"
+        )) || !entry.contains(&format!("<string>{}</string>", crate::config::BUNDLE_ID))
+    }
+}
+
+/// This login item as the system holds it; `None` when there is none.
+#[cfg(windows)]
+fn registered_entry() -> Option<String> {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+        .and_then(|key| key.get_value(crate::config::APP_NAME))
+        .ok()
+}
+
+#[cfg(not(windows))]
+fn registered_entry() -> Option<String> {
+    launch_agent_in(&crate::config::home_dir())
+}
+
+/// The text of this app's LaunchAgent under the home folder `home`.
+#[cfg(not(windows))]
+fn launch_agent_in(home: &Path) -> Option<String> {
+    let file = home
+        .join("Library")
+        .join("LaunchAgents")
+        .join(format!("{}.plist", crate::config::APP_NAME));
+    std::fs::read_to_string(file).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{builder, is_translocated, on_read_only_volume};
@@ -154,6 +211,54 @@ mod tests {
         assert!(!is_translocated(Path::new(
             "/Users/olena/AppTranslocationNotes/cronch"
         )));
+    }
+
+    #[test]
+    fn a_login_item_naming_another_copy_is_stale() {
+        let exe = if cfg!(windows) {
+            r"C:\Users\olena\AppData\Local\Programs\Cronch\cronch.exe"
+        } else {
+            "/Applications/Cronch.app/Contents/MacOS/cronch"
+        };
+        let moved = if cfg!(windows) {
+            r"D:\Tools\Cronch\cronch.exe"
+        } else {
+            "/Users/olena/Downloads/Cronch.app/Contents/MacOS/cronch"
+        };
+        let entry = |exe: &str| {
+            if cfg!(windows) {
+                format!("\"{exe}\" --minimized")
+            } else {
+                format!(
+                    "<array><string>{exe}</string><string>--minimized</string></array>\
+                     <key>AssociatedBundleIdentifiers</key><array><string>{}</string></array>",
+                    crate::config::BUNDLE_ID
+                )
+            }
+        };
+        assert!(!super::is_stale(&entry(exe), exe));
+        assert!(super::is_stale(&entry(moved), exe));
+        // Written by an older Cronch: an unquoted path, or no owner named.
+        let old = if cfg!(windows) {
+            format!("{exe} --minimized")
+        } else {
+            format!("<array><string>{exe}</string><string>--minimized</string></array>")
+        };
+        assert!(super::is_stale(&old, exe));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_launch_agent_is_read_from_the_home_folder() {
+        let home = std::env::temp_dir().join(format!("cronch-agent-{}", std::process::id()));
+        assert_eq!(super::launch_agent_in(&home), None);
+        let agents = home.join("Library").join("LaunchAgents");
+        std::fs::create_dir_all(&agents).unwrap();
+        let file = agents.join(format!("{}.plist", crate::config::APP_NAME));
+        std::fs::write(&file, "<plist/>").unwrap();
+        let read = super::launch_agent_in(&home);
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(read.as_deref(), Some("<plist/>"));
     }
 
     #[test]

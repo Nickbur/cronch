@@ -28,9 +28,10 @@ Cronch.
 - It starts from `develop` and goes back to `develop`. `main` gets what has been checked there.
 - One focused change, with the reason in the description.
 - A change of the window comes with a screenshot in both themes.
-- Tests travel with the code: new behavior comes with tests, changed behavior updates them.
-- `npm run build` passes: the formatting, the wording, Clippy with warnings as errors, the licenses, the tests and a
-  release build. `npm run fix` applies what can be fixed by itself. GitHub runs the same on Windows and macOS for every
+- Tests travel with the code: new behavior comes with tests, changed behavior updates them. A change of the window
+  comes with a test in `src/ui/window_tests/`, which opens the real window off screen.
+- `npm run build` passes: the formatting, the wording, Clippy with warnings as errors, the licenses, the tests with
+  their coverage floor (BUILD.md, step 7) and a release build. `npm run fix` applies what can be fixed by itself. GitHub runs the same on Windows and macOS for every
   pull request.
 - A new dependency has a permissive license, or MPL-2.0 and is used unmodified. `cargo deny` checks it, and
   `npm run license-check` writes THIRD-PARTY-NOTICES anew.

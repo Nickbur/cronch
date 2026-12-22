@@ -191,14 +191,13 @@ impl Workbench {
         let dark = appearance.is_dark(theme::is_dark(cx.window_appearance()));
 
         let tray = tray_ready;
-        let engine_on_close = engine.clone();
         window.on_window_should_close(cx, move |window, cx| {
             if tray.load(Ordering::Relaxed) {
                 platform::hide_window(window, cx);
                 false
             } else {
-                // No tray icon would mean no way back to a hidden window.
-                engine_on_close.shutdown();
+                // No tray icon would mean no way back to a hidden window. The
+                // quit stops the scheduler like every other way out (`main`).
                 cx.quit();
                 true
             }
@@ -486,6 +485,7 @@ impl Workbench {
         };
         let hover = theme.list_hover;
         div()
+            .debug_selector(move || id.into())
             .id(id)
             .w(px(44.))
             .h(px(46.))

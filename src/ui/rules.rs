@@ -8,13 +8,15 @@ use super::format::{
     tray_area,
 };
 use super::platform;
-use super::state::{InspectorTab, Notice, View, filter_rules, rule_status_word, shell_missing};
+use super::state::{
+    InspectorTab, Notice, View, filter_rules, rule_status_word, run_now_notice, shell_missing,
+};
 use super::theme::{RADIUS_CONTROL, tabular_numbers};
 use super::widgets::{
     button, code_input, divider, empty, field, field_hint, segment, setting_row, status_color,
     status_dot, status_label, switch, tab,
 };
-use crate::model::{LastStatus, NotifyPolicy, OverlapPolicy, Rule, ShellKind};
+use crate::model::{NotifyPolicy, OverlapPolicy, Rule, ShellKind};
 use chrono::Utc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
@@ -396,6 +398,7 @@ impl Workbench {
         let border = theme.border.opacity(0.7);
         let hover = theme.list_hover;
         div()
+            .debug_selector(move || format!("rule-row-{ix}"))
             .id(("rule-row", ix))
             .w_full()
             .h(px(58.))
@@ -878,6 +881,7 @@ impl Workbench {
             .unwrap_or_default();
         let hover = theme.list_hover;
         div()
+            .debug_selector(move || format!("run-row-{ix}"))
             .id(("run-row", ix))
             .h(px(34.))
             .px_5()
@@ -993,6 +997,7 @@ impl Workbench {
                 let status = run_status(run);
                 let duration = fmt_duration(run);
                 let output = run.clone();
+                let has_output = !run.stdout.is_empty() || !run.stderr.is_empty();
                 col = col
                     .child(
                         div()
@@ -1032,22 +1037,25 @@ impl Workbench {
                                     .child(format!("Triggered by {}", run.trigger)),
                             )
                             .child(div().flex_1())
-                            .child(
-                                button("copy-output")
-                                    .icon(IconName::Copy)
-                                    .ghost()
-                                    .small()
-                                    .tooltip("Copy stdout and stderr")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let text = format!(
-                                            "{}{}{}",
-                                            output.stdout,
-                                            if output.stdout.is_empty() { "" } else { "\n" },
-                                            output.stderr
-                                        );
-                                        this.copy(text, "Output", cx);
-                                    })),
-                            ),
+                            // Nothing to copy until the run printed something.
+                            .when(has_output, |el| {
+                                el.child(
+                                    button("copy-output")
+                                        .icon(IconName::Copy)
+                                        .ghost()
+                                        .small()
+                                        .tooltip("Copy stdout and stderr")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let text = format!(
+                                                "{}{}{}",
+                                                output.stdout,
+                                                if output.stdout.is_empty() { "" } else { "\n" },
+                                                output.stderr
+                                            );
+                                            this.copy(text, "Output", cx);
+                                        })),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -1575,22 +1583,28 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Run the selected rule. The engine answers within milliseconds with
+    /// what became of it (started, queued, skipped, off), and the notice says
+    /// that rather than guess it from the rule's last status.
     pub(crate) fn run_now(&mut self, cx: &mut Context<Self>) {
-        let Some(rule) = self.selected_rule() else {
+        let Some(id) = self.selected_rule().map(|rule| rule.id) else {
             return;
         };
-        let notice = if !rule.enabled {
-            "This rule is paused: switch Enabled on to run it"
-        } else if rule.last_status == LastStatus::Running && rule.overlap == OverlapPolicy::Skip {
-            "Still running, so this run was skipped"
-        } else {
-            "Run requested"
-        };
-        let id = rule.id;
-        self.engine.run_now(id);
-        self.notice = Some(Notice::new(notice));
+        let answer = self.engine.run_now(id);
         self.tab = InspectorTab::Runs;
         self.load_runs();
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let fired = answer.await.ok();
+            this.update(cx, |this, cx| {
+                this.notice = Some(Notice::new(run_now_notice(fired)));
+                if this.selected == Some(id) {
+                    this.load_runs();
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 

@@ -2,6 +2,7 @@
 //! appearance preference. Nothing here touches GPUI, so it is unit-tested.
 
 use crate::model::{Rule, RunRecord, ShellKind};
+use crate::scheduler::Fired;
 use crate::shell::ShellCatalog;
 use crate::storage::RecentRun;
 use crate::ui::format::status_word;
@@ -271,10 +272,41 @@ impl Notice {
     }
 }
 
+/// The notice after Run now, from the engine's answer; `None` when no answer
+/// came (the engine was busy or stopping).
+pub fn run_now_notice(fired: Option<Fired>) -> &'static str {
+    match fired {
+        Some(Fired::Started) => "Run started",
+        Some(Fired::Queued) => "Queued: it starts when the current run ends",
+        Some(Fired::Busy) => "Still running, so this run was skipped",
+        Some(Fired::QueueFull) => "A run is already waiting, so this one was skipped",
+        Some(Fired::Off) => "This rule is paused: switch Enabled on to run it",
+        Some(Fired::Gone) => "This rule was deleted",
+        Some(Fired::Error) | None => {
+            "Couldn't start the run. cronch.log in the data folder has the details."
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::{LastStatus, Schedule};
+
+    #[test]
+    fn run_now_says_what_became_of_the_run() {
+        assert_eq!(run_now_notice(Some(Fired::Started)), "Run started");
+        assert!(run_now_notice(Some(Fired::Queued)).starts_with("Queued"));
+        assert!(run_now_notice(Some(Fired::Busy)).contains("skipped"));
+        assert!(run_now_notice(Some(Fired::QueueFull)).contains("already waiting"));
+        assert!(run_now_notice(Some(Fired::Off)).contains("switch Enabled on"));
+        assert_eq!(run_now_notice(Some(Fired::Gone)), "This rule was deleted");
+        assert_eq!(
+            run_now_notice(None),
+            run_now_notice(Some(Fired::Error)),
+            "no answer reads like a run that couldn't start"
+        );
+    }
 
     #[test]
     fn status_lines_keep_failures_apart() {

@@ -320,6 +320,21 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 
+    #[test]
+    fn a_development_build_never_replaces_itself() {
+        let expected = if cfg!(debug_assertions) {
+            Install::Elsewhere
+        } else {
+            let exe = std::env::current_exe().unwrap();
+            if platform::installed_by_installer(&exe) {
+                Install::Installer
+            } else {
+                Install::Elsewhere
+            }
+        };
+        assert_eq!(install_kind(), expected);
+    }
+
     /// A key made for these tests only (`cargo packager signer generate`, no
     /// password), the signature of [`SAMPLE`] made with it, and the sample.
     const TEST_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg0M0I3RUE3ODlFNjkwMjcKUldRbmtPYUpwMzQ3aEJZTlhvQmlURWI0TkhXTWFBbi84RXNkdDRHUWdtdjNPeWpFU01zZndIaVIK";

@@ -237,6 +237,11 @@ fn main() -> Result<()> {
         let _ = store.setting_set("history_retention_days", "30");
     }
     let show_banner = first_run && config::AUTOSTART_ON_FIRST_RUN;
+    match autostart::refresh() {
+        Ok(true) => log::info!("launch at login now starts this copy of Cronch"),
+        Ok(false) => {}
+        Err(e) => log::warn!("could not update launch at login: {e}"),
+    }
 
     // A click on a notification arrives here with what it opens.
     notify::register(&data_dir);
@@ -264,32 +269,15 @@ fn main() -> Result<()> {
     }
 
     // Scheduler engine on its own thread with a tokio runtime.
-    let (handle_tx, handle_rx) = std::sync::mpsc::channel();
-    let engine_thread = {
-        let store = store.clone();
-        let catalog = catalog.clone();
-        let base_env = base_env.clone();
-        let notifier = notifier.clone();
-        std::thread::Builder::new()
-            .name("cronch-engine".into())
-            .spawn(move || {
-                let rt = tokio::runtime::Builder::new_multi_thread()
-                    .enable_all()
-                    .build()
-                    .expect("build tokio runtime");
-                rt.block_on(async move {
-                    let (handle, fut) = scheduler::create(store, catalog, base_env, notifier);
-                    let _ = handle_tx.send(handle);
-                    fut.await;
-                });
-                // Bounded, unlike dropping the runtime: on Windows a pipe still
-                // held by a job's background process keeps a blocking read
-                // thread busy, and an unbounded wait would hang quitting.
-                rt.shutdown_timeout(Duration::from_secs(2));
-            })?
-    };
-    let engine = handle_rx.recv().expect("receive engine handle");
+    let engine_thread = Arc::new(scheduler::EngineThread::spawn(
+        store.clone(),
+        catalog.clone(),
+        base_env.clone(),
+        notifier.clone(),
+    )?);
+    let engine = engine_thread.handle.clone();
     engine.startup_load();
+    let stop_on_quit = engine_thread.clone();
 
     let appearance = AppearanceMode::from_str_lossy(
         &store
@@ -314,6 +302,16 @@ fn main() -> Result<()> {
         .run(move |cx| {
             gpui_kit::init(cx);
             cx.set_quit_mode(QuitMode::Explicit);
+            // Every way out ends here, the system's own included (Quit in the
+            // Dock, signing out). The code after `run` doesn't always get to
+            // run: on macOS AppKit ends the process inside the quit, and on
+            // Windows a sign-out does. Stopping the scheduler here kills the
+            // jobs still running and closes their history rows first.
+            cx.on_app_quit(move |_| {
+                stop_on_quit.stop();
+                async {}
+            })
+            .detach();
             // GPUI keeps one handler for clicks on notifications, and the
             // component library installs its own in `init`. Cronch posts none
             // of the library's notifications, so it takes the handler over.
@@ -544,11 +542,9 @@ fn main() -> Result<()> {
             .detach();
         });
 
-    // Stop the engine and wait for it: it broadcasts a shutdown to in-flight
-    // jobs (killing their process groups) and closes their run rows before the
-    // process exits, so quitting leaves nothing running behind.
-    engine.shutdown();
-    let _ = engine_thread.join();
+    // Already stopped by the quit above; this covers an event loop that ended
+    // without one.
+    engine_thread.stop();
     Ok(())
 }
 
