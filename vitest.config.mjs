@@ -1,6 +1,7 @@
 import { defineConfig } from 'vitest/config';
 
-// Vitest covers only the build-time scripts: the Rust code has its own tests under `cargo test`.
+// Vitest covers only the build-time scripts: the Rust code has its own tests and gate under `cargo llvm-cov`
+// (scripts/coverage-check.mjs).
 export default defineConfig({
     test: {
         environment: 'node',
@@ -9,7 +10,7 @@ export default defineConfig({
         coverage: {
             enabled: true,
             provider: 'v8',
-            include: ['scripts/unslop-check.mjs', 'scripts/release.mjs'],
+            include: ['scripts/unslop-check.mjs', 'scripts/release.mjs', 'scripts/coverage-check.mjs'],
             reporter: ['text-summary'],
             // `build` fails below these.
             thresholds: {

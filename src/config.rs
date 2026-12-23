@@ -23,7 +23,6 @@ const SINGLE_INSTANCE_ID: &str = "net.burakov.cronch.instance";
 const SINGLE_INSTANCE_ID: &str = "net.burakov.cronch-dev.instance";
 
 /// The app bundle's id on macOS (`identifier` in `Cargo.toml`).
-#[cfg(target_os = "macos")]
 pub const BUNDLE_ID: &str = "net.burakov.Cronch";
 
 /// The Windows AppUserModelID that names and brands a toast. It matches the
@@ -115,6 +114,38 @@ pub fn home_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_file_of_cronch_lives_in_its_data_folder() {
+        let dirs = project_dirs().unwrap();
+        assert!(dirs.data_dir().ends_with(if cfg!(windows) {
+            Path::new(APP_NAME).join("data")
+        } else {
+            PathBuf::from(format!("{QUALIFIER}.{ORGANIZATION}.{APP_NAME}"))
+        }));
+        let data = std::env::temp_dir().join(format!("cronch-config-{}", std::process::id()));
+        for file in [
+            db_path(&data),
+            log_path(&data),
+            show_request_path(&data),
+            quit_request_path(&data),
+            crash_marker_path(&data),
+        ] {
+            assert_eq!(file.parent(), Some(data.as_path()), "{}", file.display());
+        }
+        assert!(home_dir().is_absolute());
+    }
+
+    #[test]
+    fn the_data_folder_is_made_when_missing() {
+        let dirs = ProjectDirs::from_path(
+            std::env::temp_dir().join(format!("cronch-config-made-{}", std::process::id())),
+        )
+        .unwrap();
+        let made = data_dir(&dirs).unwrap();
+        assert!(made.is_dir());
+        let _ = std::fs::remove_dir_all(dirs.data_dir());
+    }
 
     #[test]
     fn single_instance_id_never_depends_on_the_working_directory() {

@@ -85,11 +85,12 @@ gpui-kit = { version = "=0.13.0", features = ["test-support"] }
 winresource = "0.1"
 
 # Windows-only: hide the window to the tray and restore it from the tray icon;
-# toast notifications, which need the app's id registered under HKCU.
+# toast notifications, which need the app's id registered under HKCU; job
+# output in the console code page.
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 tauri-winrt-notification = "0.8.1"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
 winreg = "0.56.0"
 
 # Unix-only: kill a job's whole process group on timeout, and split POSIX

@@ -61,7 +61,15 @@ CREATE TABLE IF NOT EXISTS runs (
     FOREIGN KEY (rule_id) REFERENCES rules(id) ON DELETE CASCADE
 );
 
-CREATE INDEX IF NOT EXISTS idx_runs_rule ON runs(rule_id, started_at DESC);
+-- A rule's runs, newest first (its Runs tab). It replaces an index without
+-- the id, which left runs with the same start time to a sort.
+DROP INDEX IF EXISTS idx_runs_rule;
+CREATE INDEX IF NOT EXISTS idx_runs_rule_started ON runs(rule_id, started_at DESC, id DESC);
+-- A rule's runs in the order they were recorded: the last finished run is
+-- read every second (the tray's failure dot) and after every run.
+CREATE INDEX IF NOT EXISTS idx_runs_rule_order ON runs(rule_id, id);
+-- The global History and retention read runs by start time across rules.
+CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -109,6 +117,53 @@ fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
 /// status, or the `success` flag for rows from before statuses were stored.
 /// Skipped and cancelled runs are neither a success nor a failure.
 const OUTCOME_SQL: &str = "COALESCE(status, CASE success WHEN 1 THEN 'Success' ELSE 'Failed' END)";
+
+/// The outcome of rule `?1`'s last finished run before run `?2` that ran to
+/// an end (Success, Failed or TimedOut).
+fn failed_before_sql() -> String {
+    format!(
+        "SELECT {OUTCOME_SQL} AS outcome FROM runs
+         WHERE rule_id = ?1 AND id < ?2 AND finished_at IS NOT NULL
+           AND {OUTCOME_SQL} IN ('Success', 'Failed', 'TimedOut')
+         ORDER BY id DESC LIMIT 1"
+    )
+}
+
+/// The outcome of rule `?1`'s last finished run, skipped occurrences aside.
+fn last_outcome_sql() -> String {
+    format!(
+        "SELECT {OUTCOME_SQL} AS outcome FROM runs
+         WHERE rule_id = ?1 AND finished_at IS NOT NULL
+           AND {OUTCOME_SQL} IN ('Success', 'Failed', 'TimedOut', 'Cancelled')
+         ORDER BY id DESC LIMIT 1"
+    )
+}
+
+/// Switched-on rules whose last finished run that ran to an end failed.
+fn failing_count_sql() -> String {
+    format!(
+        "SELECT COUNT(*) FROM rules r WHERE r.enabled = 1 AND (
+            SELECT {OUTCOME_SQL} FROM runs
+            WHERE rule_id = r.id AND finished_at IS NOT NULL
+              AND {OUTCOME_SQL} IN ('Success', 'Failed', 'TimedOut')
+            ORDER BY id DESC LIMIT 1
+         ) IN ('Failed', 'TimedOut')"
+    )
+}
+
+/// The newest `?2` runs of rule `?1`, without their output.
+const RULE_RUNS_SQL: &str =
+    "SELECT id, started_at, finished_at, exit_code, success, trigger, status
+     FROM runs WHERE rule_id = ?1 ORDER BY started_at DESC, id DESC LIMIT ?2";
+
+/// The newest `?1` runs of every rule, with the rule's name.
+const RECENT_RUNS_SQL: &str = "SELECT r.rule_id, COALESCE(rules.name, 'Deleted rule'),
+            r.id, r.started_at, r.finished_at, r.exit_code, r.success, r.trigger, r.status
+     FROM runs r LEFT JOIN rules ON rules.id = r.rule_id
+     ORDER BY r.started_at DESC, r.id DESC LIMIT ?1";
+
+/// Finished runs that started before `?1`.
+const PRUNE_SQL: &str = "DELETE FROM runs WHERE started_at < ?1 AND finished_at IS NOT NULL";
 
 fn parse_dt(s: &str) -> Result<DateTime<Utc>> {
     Ok(DateTime::parse_from_rfc3339(s)?.with_timezone(&Utc))
@@ -235,6 +290,10 @@ impl Store {
         }
     }
 
+    /// Add a rule, or change what an existing rule is. An existing rule keeps
+    /// its runtime state (last and next run, status, exit code): the engine
+    /// alone writes it, and a form saved while a run was finishing must not
+    /// put an older state back.
     pub fn upsert_rule(&self, rule: &Rule) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -244,8 +303,6 @@ impl Store {
                name=excluded.name, enabled=excluded.enabled, command=excluded.command,
                shell=excluded.shell, schedule=excluded.schedule, catch_up=excluded.catch_up,
                overlap=excluded.overlap, working_dir=excluded.working_dir, env=excluded.env,
-               last_run=excluded.last_run, next_run=excluded.next_run,
-               last_exit_code=excluded.last_exit_code, last_status=excluded.last_status,
                timeout_secs=excluded.timeout_secs, notify=excluded.notify",
             params![
                 rule.id.to_string(),
@@ -275,16 +332,26 @@ impl Store {
     /// pruned away. Skipped and cancelled runs are passed over.
     pub fn failed_before(&self, rule_id: Uuid, run_id: i64) -> Result<Option<bool>> {
         let conn = self.conn.lock().unwrap();
-        let sql = format!(
-            "SELECT {OUTCOME_SQL} AS outcome FROM runs
-             WHERE rule_id = ?1 AND id < ?2 AND finished_at IS NOT NULL
-               AND {OUTCOME_SQL} IN ('Success', 'Failed', 'TimedOut')
-             ORDER BY id DESC LIMIT 1"
-        );
         let outcome: Option<String> = conn
-            .query_row(&sql, params![rule_id.to_string(), run_id], |r| r.get(0))
+            .query_row(
+                &failed_before_sql(),
+                params![rule_id.to_string(), run_id],
+                |r| r.get(0),
+            )
             .optional()?;
         Ok(outcome.map(|o| o != LastStatus::Success.as_str()))
+    }
+
+    /// How the rule's last finished run went (cancelled ones included, not
+    /// skipped occurrences); `None` when it has none, e.g. history pruned away.
+    pub fn last_outcome(&self, rule_id: Uuid) -> Result<Option<LastStatus>> {
+        let conn = self.conn.lock().unwrap();
+        let outcome: Option<String> = conn
+            .query_row(&last_outcome_sql(), params![rule_id.to_string()], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(outcome.as_deref().map(LastStatus::from_str_lossy))
     }
 
     /// How many switched-on rules are failing: their last finished run, not
@@ -293,15 +360,7 @@ impl Store {
     /// rule runs again.
     pub fn failing_rule_count(&self) -> Result<usize> {
         let conn = self.conn.lock().unwrap();
-        let sql = format!(
-            "SELECT COUNT(*) FROM rules r WHERE r.enabled = 1 AND (
-                SELECT {OUTCOME_SQL} FROM runs
-                WHERE rule_id = r.id AND finished_at IS NOT NULL
-                  AND {OUTCOME_SQL} IN ('Success', 'Failed', 'TimedOut')
-                ORDER BY id DESC LIMIT 1
-             ) IN ('Failed', 'TimedOut')"
-        );
-        let n: i64 = conn.query_row(&sql, [], |r| r.get(0))?;
+        let n: i64 = conn.query_row(&failing_count_sql(), [], |r| r.get(0))?;
         Ok(n as usize)
     }
 
@@ -422,10 +481,7 @@ impl Store {
     /// are fetched per run via [`Store::get_run`] when shown.
     pub fn list_runs(&self, rule_id: Uuid, limit: i64) -> Result<Vec<RunRecord>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, started_at, finished_at, exit_code, success, trigger, status
-             FROM runs WHERE rule_id = ?1 ORDER BY started_at DESC, id DESC LIMIT ?2",
-        )?;
+        let mut stmt = conn.prepare(RULE_RUNS_SQL)?;
         let rows = stmt.query_map(params![rule_id.to_string(), limit], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
@@ -500,12 +556,7 @@ impl Store {
     /// global History view. Bodies are omitted like [`Store::list_runs`].
     pub fn list_recent_runs(&self, limit: i64) -> Result<Vec<RecentRun>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT r.rule_id, COALESCE(rules.name, 'Deleted rule'),
-                    r.id, r.started_at, r.finished_at, r.exit_code, r.success, r.trigger, r.status
-             FROM runs r LEFT JOIN rules ON rules.id = r.rule_id
-             ORDER BY r.started_at DESC, r.id DESC LIMIT ?1",
-        )?;
+        let mut stmt = conn.prepare(RECENT_RUNS_SQL)?;
         let rows = stmt.query_map(params![limit], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -572,10 +623,7 @@ impl Store {
             return Ok(0);
         };
         let conn = self.conn.lock().unwrap();
-        let n = conn.execute(
-            "DELETE FROM runs WHERE started_at < ?1 AND finished_at IS NOT NULL",
-            params![dt_to_str(&cutoff)],
-        )?;
+        let n = conn.execute(PRUNE_SQL, params![dt_to_str(&cutoff)])?;
         Ok(n)
     }
 
@@ -703,6 +751,7 @@ mod tests {
                 stderr      TEXT NOT NULL DEFAULT '',
                 trigger     TEXT NOT NULL
             );
+            CREATE INDEX idx_runs_rule ON runs(rule_id, started_at DESC);
             INSERT INTO runs (rule_id, started_at, finished_at, success, trigger)
             VALUES ('x', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:01+00:00', 1, 'manual');",
         )
@@ -714,6 +763,22 @@ mod tests {
             .query_row("SELECT status FROM runs", [], |r| r.get(0))
             .unwrap();
         assert_eq!(status, None, "old rows keep a NULL status");
+        let indexes: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_index_list('runs') ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            indexes,
+            [
+                "idx_runs_rule_order",
+                "idx_runs_rule_started",
+                "idx_runs_started"
+            ],
+            "the index without the id is replaced"
+        );
     }
 
     #[test]
@@ -990,6 +1055,89 @@ mod tests {
         assert!(
             store.get_run(running).unwrap().is_some(),
             "an in-flight run must never be pruned"
+        );
+    }
+
+    /// What SQLite plans for `sql`, one step per line, with every parameter
+    /// bound to NULL.
+    fn plan(store: &Store, sql: &str) -> String {
+        let conn = store.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let nulls = vec![rusqlite::types::Null; stmt.parameter_count()];
+        stmt.query_map(rusqlite::params_from_iter(nulls), |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn reading_runs_goes_through_an_index_and_never_sorts_the_history() {
+        let store = Store::open_in_memory().unwrap();
+        for (sql, index) in [
+            (failed_before_sql(), "idx_runs_rule_order"),
+            (last_outcome_sql(), "idx_runs_rule_order"),
+            (failing_count_sql(), "idx_runs_rule_order"),
+            (RULE_RUNS_SQL.to_string(), "idx_runs_rule_started"),
+            (RECENT_RUNS_SQL.to_string(), "idx_runs_started"),
+            (PRUNE_SQL.to_string(), "idx_runs_started"),
+        ] {
+            let plan = plan(&store, &sql);
+            assert!(plan.contains(index), "{sql}\n{plan}");
+            assert!(!plan.contains("TEMP B-TREE"), "{sql}\n{plan}");
+        }
+    }
+
+    #[test]
+    fn saving_a_rule_keeps_the_state_the_engine_wrote() {
+        let store = Store::open_in_memory().unwrap();
+        let mut rule = Rule::new(
+            "r".into(),
+            "echo".into(),
+            ShellKind::Direct,
+            Schedule::Interval { seconds: 5 },
+        );
+        store.upsert_rule(&rule).unwrap();
+        let started = Utc::now();
+        store.mark_running(rule.id, started).unwrap();
+        store.set_next_run(rule.id, Some(started)).unwrap();
+        store
+            .set_result(rule.id, Some(0), LastStatus::Success)
+            .unwrap();
+
+        // A form opened before the run: its copy of the state is older.
+        rule.name = "renamed".into();
+        store.upsert_rule(&rule).unwrap();
+
+        let got = store.get_rule(rule.id).unwrap().unwrap();
+        assert_eq!(got.name, "renamed");
+        assert_eq!(got.last_status, LastStatus::Success);
+        assert_eq!(got.last_exit_code, Some(0));
+        assert_eq!(got.last_run, Some(started));
+        assert_eq!(got.next_run, Some(started));
+    }
+
+    #[test]
+    fn last_outcome_passes_over_skipped_occurrences() {
+        let store = Store::open_in_memory().unwrap();
+        let rule = Rule::new(
+            "r".into(),
+            "echo".into(),
+            ShellKind::Direct,
+            Schedule::Interval { seconds: 5 },
+        );
+        store.upsert_rule(&rule).unwrap();
+        assert_eq!(store.last_outcome(rule.id).unwrap(), None);
+
+        finished(&store, rule.id, LastStatus::Failed);
+        finished(&store, rule.id, LastStatus::Cancelled);
+        store
+            .record_skipped(rule.id, Utc::now(), "schedule", "skipped")
+            .unwrap();
+        store.begin_run(rule.id, Utc::now(), "manual").unwrap();
+        assert_eq!(
+            store.last_outcome(rule.id).unwrap(),
+            Some(LastStatus::Cancelled)
         );
     }
 

@@ -262,16 +262,69 @@ async fn drain_stream<R: tokio::io::AsyncRead + Unpin>(mut reader: R, sink: Shar
     }
 }
 
-/// The captured text so far (lossy UTF-8, marked when it hit the cap).
+/// The text of a job's output. UTF-8 stays UTF-8, also when the cap cut its
+/// last character in half. Anything else is read in the system's console
+/// code page: on Windows, cmd's own commands, Windows PowerShell 5.1 and
+/// tools like robocopy write to a pipe in the OEM code page (CP866 on a
+/// Russian system), which isn't UTF-8 once it holds a letter beyond ASCII.
+fn decode(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(e) if e.error_len().is_none() => String::from_utf8_lossy(bytes).into_owned(),
+        Err(_) => decode_console(bytes),
+    }
+}
+
+#[cfg(windows)]
+fn decode_console(bytes: &[u8]) -> String {
+    // SAFETY: plain Win32 call without arguments.
+    let code_page = unsafe { windows_sys::Win32::Globalization::GetOEMCP() };
+    decode_code_page(bytes, code_page)
+}
+
+#[cfg(not(windows))]
+fn decode_console(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// `bytes` read in a Windows code page.
+#[cfg(windows)]
+fn decode_code_page(bytes: &[u8], code_page: u32) -> String {
+    use windows_sys::Win32::Globalization::MultiByteToWideChar;
+    let Ok(len) = i32::try_from(bytes.len()) else {
+        return String::from_utf8_lossy(bytes).into_owned();
+    };
+    if len == 0 {
+        return String::new();
+    }
+    // SAFETY: the first call only measures (no output buffer); the second
+    // writes at most `wide.len()` UTF-16 units into `wide`.
+    unsafe {
+        let needed =
+            MultiByteToWideChar(code_page, 0, bytes.as_ptr(), len, std::ptr::null_mut(), 0);
+        if needed <= 0 {
+            return String::from_utf8_lossy(bytes).into_owned();
+        }
+        let mut wide = vec![0u16; needed as usize];
+        let written =
+            MultiByteToWideChar(code_page, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), needed);
+        wide.truncate(written.max(0) as usize);
+        String::from_utf16_lossy(&wide)
+    }
+}
+
+/// The captured text so far, marked when it hit the cap.
 fn snapshot(capture: &SharedCapture) -> String {
     let c = capture.lock().unwrap();
-    let mut s = String::from_utf8_lossy(&c.bytes).into_owned();
-    // The lossy conversion may push a few bytes past the cap (replacement
-    // chars); trim back to a UTF-8 boundary without panicking.
-    if s.len() > MAX_CAPTURE {
+    let mut s = decode(&c.bytes);
+    // Decoding can grow the text past the cap (replacement characters, a
+    // one-byte code page turned into UTF-8); trim back to a character
+    // boundary, and say so like a cut capture does.
+    let grew = s.len() > MAX_CAPTURE;
+    if grew {
         s.truncate(s.floor_char_boundary(MAX_CAPTURE));
     }
-    if c.truncated {
+    if c.truncated || grew {
         s.push_str(TRUNCATED_MARKER);
     }
     s
@@ -469,6 +522,14 @@ mod tests {
         BaseEnv::resolve()
     }
 
+    /// A command that runs for a minute unless it is stopped, in the form the
+    /// scheduler's tests run on both systems.
+    const LONG: &str = if cfg!(windows) {
+        "cmd /C \"ping -n 60 127.0.0.1 >NUL\""
+    } else {
+        "sh -c 'sleep 60'"
+    };
+
     /// Run a rule with stop signals that never fire (the senders stay alive
     /// for the duration of the call).
     async fn run_rule(rule: &Rule) -> Outcome {
@@ -536,6 +597,34 @@ mod tests {
             command_args(render_template("--eval={cmd}", "echo a").unwrap()),
             vec![(true, "--eval=echo a".into())]
         );
+    }
+
+    #[test]
+    fn utf8_output_stays_utf8_even_cut_at_the_cap() {
+        assert_eq!(decode("Готово: 3 файла".as_bytes()), "Готово: 3 файла");
+        let cut = &"файл".as_bytes()[..7];
+        assert_eq!(decode(cut), "фай\u{FFFD}");
+        assert_eq!(decode(b""), "");
+    }
+
+    #[test]
+    fn text_that_grew_past_the_cap_when_decoded_is_marked_cut() {
+        let capture = SharedCapture::default();
+        // Invalid UTF-8 everywhere: each byte becomes a three-byte replacement
+        // character on macOS (or a Cyrillic letter in CP866 on Windows).
+        capture.lock().unwrap().bytes = vec![0xA2; MAX_CAPTURE];
+        let text = snapshot(&capture);
+        assert!(text.ends_with(TRUNCATED_MARKER));
+        assert!(text.len() <= MAX_CAPTURE + TRUNCATED_MARKER.len());
+    }
+
+    /// "Привет" as cmd.exe writes it on a Russian system.
+    #[cfg(windows)]
+    #[test]
+    fn console_output_in_the_oem_code_page_reads_as_letters() {
+        let cp866 = [0x8F, 0xE0, 0xA8, 0xA2, 0xA5, 0xE2];
+        assert_eq!(decode_code_page(&cp866, 866), "Привет");
+        assert_eq!(decode_code_page(b"", 866), "");
     }
 
     #[test]
@@ -649,6 +738,27 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_timeout_stops_the_job_on_every_system() {
+        let mut rule = Rule::new(
+            "t".into(),
+            LONG.into(),
+            ShellKind::Direct,
+            Schedule::Interval { seconds: 60 },
+        );
+        rule.timeout_secs = 1;
+        let started = std::time::Instant::now();
+        let out = run_rule(&rule).await;
+        assert!(out.timed_out, "stderr: {}", out.stderr);
+        assert!(!out.success);
+        assert!(
+            out.stderr.contains("killed after 1s"),
+            "stderr: {}",
+            out.stderr
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    }
+
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn no_timeout_means_unbounded_run() {
@@ -664,12 +774,11 @@ mod tests {
         assert!(!out.timed_out);
     }
 
-    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shutdown_cancels_long_running_job() {
         let rule = Rule::new(
             "t".into(),
-            "sh -c 'sleep 60'".into(),
+            LONG.into(),
             ShellKind::Direct,
             Schedule::Interval { seconds: 60 },
         );
@@ -701,12 +810,11 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn deleting_the_rule_cancels_its_run() {
         let rule = Rule::new(
             "t".into(),
-            "sh -c 'sleep 60'".into(),
+            LONG.into(),
             ShellKind::Direct,
             Schedule::Interval { seconds: 60 },
         );

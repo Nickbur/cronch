@@ -12,19 +12,32 @@ use gpui_kit::component::{Disableable as _, Icon, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+/// The name the window tests find an element by: its id. GPUI records it in
+/// debug builds only.
+pub fn selector(id: &ElementId) -> impl FnOnce() -> String + use<> {
+    let id = id.clone();
+    move || id.to_string()
+}
+
 /// A button with the hand that everything to be pressed has here. The
 /// component library gives it to links only.
 pub fn button(id: impl Into<ElementId>) -> Button {
-    Button::new(id).cursor_pointer()
+    let id = id.into();
+    Button::new(id.clone())
+        .cursor_pointer()
+        .debug_selector(selector(&id))
 }
 
 /// The same for one that can't be pressed all the time: grey then, with the
 /// arrow.
 pub fn button_when(able: bool, id: impl Into<ElementId>) -> Button {
+    let id = id.into();
     if able {
         button(id)
     } else {
-        Button::new(id).disabled(true)
+        Button::new(id.clone())
+            .disabled(true)
+            .debug_selector(selector(&id))
     }
 }
 
@@ -102,8 +115,10 @@ pub fn segment(
     let muted = theme.muted_foreground;
     let hover = theme.list_hover;
     let line = theme.border;
+    let id = id.into();
 
     div()
+        .debug_selector(selector(&id))
         .id(id)
         .h(px(28.))
         .px_3()
@@ -133,8 +148,10 @@ pub fn tab(
     let fg = theme.foreground;
     let muted = theme.muted_foreground;
     let hover = theme.list_hover;
+    let id = id.into();
 
     div()
+        .debug_selector(selector(&id))
         .id(id)
         .h(px(38.))
         .px_4()

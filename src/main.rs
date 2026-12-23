@@ -237,6 +237,11 @@ fn main() -> Result<()> {
         let _ = store.setting_set("history_retention_days", "30");
     }
     let show_banner = first_run && config::AUTOSTART_ON_FIRST_RUN;
+    match autostart::refresh() {
+        Ok(true) => log::info!("launch at login now starts this copy of Cronch"),
+        Ok(false) => {}
+        Err(e) => log::warn!("could not update launch at login: {e}"),
+    }
 
     // A click on a notification arrives here with what it opens.
     notify::register(&data_dir);
@@ -264,32 +269,15 @@ fn main() -> Result<()> {
     }
 
     // Scheduler engine on its own thread with a tokio runtime.
-    let (handle_tx, handle_rx) = std::sync::mpsc::channel();
-    let engine_thread = {
-        let store = store.clone();
-        let catalog = catalog.clone();
-        let base_env = base_env.clone();
-        let notifier = notifier.clone();
-        std::thread::Builder::new()
-            .name("cronch-engine".into())
-            .spawn(move || {
-                let rt = tokio::runtime::Builder::new_multi_thread()
-                    .enable_all()
-                    .build()
-                    .expect("build tokio runtime");
-                rt.block_on(async move {
-                    let (handle, fut) = scheduler::create(store, catalog, base_env, notifier);
-                    let _ = handle_tx.send(handle);
-                    fut.await;
-                });
-                // Bounded, unlike dropping the runtime: on Windows a pipe still
-                // held by a job's background process keeps a blocking read
-                // thread busy, and an unbounded wait would hang quitting.
-                rt.shutdown_timeout(Duration::from_secs(2));
-            })?
-    };
-    let engine = handle_rx.recv().expect("receive engine handle");
+    let engine_thread = Arc::new(scheduler::EngineThread::spawn(
+        store.clone(),
+        catalog.clone(),
+        base_env.clone(),
+        notifier.clone(),
+    )?);
+    let engine = engine_thread.handle.clone();
     engine.startup_load();
+    let stop_on_quit = engine_thread.clone();
 
     let appearance = AppearanceMode::from_str_lossy(
         &store
@@ -314,6 +302,16 @@ fn main() -> Result<()> {
         .run(move |cx| {
             gpui_kit::init(cx);
             cx.set_quit_mode(QuitMode::Explicit);
+            // Every way out ends here, the system's own included (Quit in the
+            // Dock, signing out). The code after `run` doesn't always get to
+            // run: on macOS AppKit ends the process inside the quit, and on
+            // Windows a sign-out does. Stopping the scheduler here kills the
+            // jobs still running and closes their history rows first.
+            cx.on_app_quit(move |_| {
+                stop_on_quit.stop();
+                async {}
+            })
+            .detach();
             // GPUI keeps one handler for clicks on notifications, and the
             // component library installs its own in `init`. Cronch posts none
             // of the library's notifications, so it takes the handler over.
@@ -404,6 +402,7 @@ fn main() -> Result<()> {
                 #[cfg(windows)]
                 let mut title_bar = None;
                 let mut failing_read = Instant::now() - FAILING_REFRESH;
+                let mut asked = app::ShowRequest::default();
                 loop {
                     cx.background_executor()
                         .timer(Duration::from_millis(150))
@@ -427,19 +426,16 @@ fn main() -> Result<()> {
                         });
                     }
 
-                    let mut show = std::fs::remove_file(&request).is_ok();
+                    if std::fs::remove_file(&request).is_ok() {
+                        asked.show();
+                    }
                     if reopen::take_request() {
                         log::info!("Cronch was opened again; showing the window");
-                        show = true;
+                        asked.show();
                     }
-                    let mut opens = notify::Opens::Window;
                     while let Ok(target) = clicks.try_recv() {
-                        show = true;
-                        if target != notify::Opens::Window {
-                            opens = target;
-                        }
+                        asked.open(target);
                     }
-                    let mut add = false;
                     let mut toggle = false;
                     let mut quit = std::fs::remove_file(&quit_request).is_ok();
                     if quit {
@@ -449,9 +445,9 @@ fn main() -> Result<()> {
                         while let Ok(event) = MenuEvent::receiver().try_recv() {
                             let id = event.id();
                             if id == &tray.id_add {
-                                add = true;
+                                asked.add_rule();
                             } else if id == &tray.id_open {
-                                show = true;
+                                asked.show();
                             } else if id == &tray.id_toggle {
                                 toggle = true;
                             } else if id == &tray.id_quit {
@@ -463,7 +459,7 @@ fn main() -> Result<()> {
                             if let TrayIconEvent::Click { button, .. } = event
                                 && button == tray_icon::MouseButton::Left
                             {
-                                show = true;
+                                asked.show();
                             }
                         }
                     }
@@ -476,34 +472,11 @@ fn main() -> Result<()> {
                         }
                     }
 
-                    if (show || add)
+                    if asked.is_pending()
                         && let Some((handle, workbench)) = handle_slot.borrow().clone()
+                        && let Some(native) = asked.deliver(handle, &workbench, cx)
                     {
-                        let result = handle.update(cx, |_, window, cx| {
-                            platform::show_window(window, cx);
-                            if add {
-                                workbench.update(cx, |workbench, cx| {
-                                    workbench.start_new_rule(window, cx)
-                                });
-                            } else {
-                                match opens {
-                                    notify::Opens::Window => {}
-                                    notify::Opens::Rule(id) => workbench
-                                        .update(cx, |workbench, cx| {
-                                            workbench.show_rule_runs(id, cx)
-                                        }),
-                                    notify::Opens::Settings => workbench
-                                        .update(cx, |workbench, cx| {
-                                            workbench.show_settings(window, cx)
-                                        }),
-                                }
-                            }
-                            platform::native(window)
-                        });
-                        match result {
-                            Ok(native) => platform::restore(native),
-                            Err(e) => log::warn!("cannot show the window: {e}"),
-                        }
+                        platform::restore(native);
                     }
 
                     // GPUI paints the Windows title bar in the system theme;
@@ -544,11 +517,9 @@ fn main() -> Result<()> {
             .detach();
         });
 
-    // Stop the engine and wait for it: it broadcasts a shutdown to in-flight
-    // jobs (killing their process groups) and closes their run rows before the
-    // process exits, so quitting leaves nothing running behind.
-    engine.shutdown();
-    let _ = engine_thread.join();
+    // Already stopped by the quit above; this covers an event loop that ended
+    // without one.
+    engine_thread.stop();
     Ok(())
 }
 

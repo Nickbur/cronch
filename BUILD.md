@@ -62,16 +62,23 @@ npm run license-check    # regenerate THIRD-PARTY-NOTICES (cargo-about)
 3. `cargo fmt --all --check`
 4. `cargo clippy --all-targets -- -D warnings`
 5. `cargo deny check licenses bans sources`, the dependency policy in `deny.toml`
-6. `vitest run`, the tests of the copy check
-7. `cargo test --release`
+6. `vitest run`, the tests of the build scripts (copy check, coverage check, release manifests)
+7. `cargo llvm-cov`, every Rust test with coverage, then `node scripts/coverage-check.mjs`: the build fails below 80%
+   of the lines or regions of all the code, or below 90% of the scheduling engine (`scheduler.rs`, `executor.rs`,
+   `model.rs`, `storage.rs`), the rule form (`ui/editor.rs`, `ui/format.rs`, `ui/state.rs`) or `window_frame.rs`
 8. `cargo build --release`
 
-Steps 5 and `license-check` need two cargo tools, installed once:
+Steps 5, 7 and `license-check` need cargo tools, installed once:
 
 ```bash
 cargo install cargo-deny --locked
+cargo install cargo-llvm-cov --locked
+rustup component add llvm-tools-preview
 cargo install cargo-about --locked --features cli
 ```
+
+The window has tests of its own (`src/ui/window_tests/`): GPUI's test platform opens the real window off screen over a
+database of its own, with the scheduler running, and they press its buttons where they are drawn.
 
 `deny.toml` allows only permissive licences (plus MPL-2.0 for crates used
 unmodified): a dependency under any other licence fails the build. After a
@@ -275,8 +282,9 @@ To check the build:
 cargo test
 ```
 
-All tests should pass. They include an end-to-end test that runs a scheduled
-command and records the result.
+All tests should pass. They include end-to-end tests that run scheduled
+commands and record the results, and the window's off-screen tests. One area
+on its own: `cargo test scheduler::` or `cargo test ui::window_tests::rules`.
 
 ## Packages and releases
 

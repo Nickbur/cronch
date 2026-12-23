@@ -142,7 +142,30 @@ pub fn set_title_bar_dark(native: Native, dark: bool) {
     }
 }
 
+/// The pages the tests opened: a test build never starts a browser.
+#[cfg(test)]
+pub static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a test opened `url`.
+#[cfg(test)]
+pub fn was_opened(url: &str) -> bool {
+    OPENED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|opened| opened == url)
+}
+
+#[cfg(test)]
+pub fn open_url(url: &str) {
+    OPENED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(url.to_string());
+}
+
 /// Open a URL in the system's default browser. A failure is logged, never fatal.
+#[cfg(not(test))]
 pub fn open_url(url: &str) {
     #[cfg(target_os = "macos")]
     let result = std::process::Command::new("open").arg(url).spawn();

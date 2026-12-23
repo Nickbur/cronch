@@ -129,6 +129,7 @@ impl Workbench {
         let duration = fmt_duration(run);
         let hover = theme.list_hover;
         div()
+            .debug_selector(move || format!("history-row-{ix}"))
             .id(("history-row", ix))
             .w_full()
             .h(px(56.))
@@ -277,6 +278,7 @@ impl Workbench {
         match output {
             Some(full) => {
                 let is_running = full.finished_at.is_none();
+                let has_output = !full.stdout.is_empty() || !full.stderr.is_empty();
                 let text = full.clone();
                 col = col
                     .child(
@@ -297,7 +299,8 @@ impl Workbench {
                                         "Captured output"
                                     }),
                             )
-                            .when(!is_running, |el| {
+                            // Nothing to copy until the run printed something.
+                            .when(has_output, |el| {
                                 el.child(
                                     button("copy-history-output")
                                         .icon(IconName::Copy)

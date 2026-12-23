@@ -103,9 +103,12 @@ fn standing(window: &Window) -> Option<Bounds<Pixels>> {
     })
 }
 
+/// Elsewhere GPUI tells the bounds of the whole window, its title bar included,
+/// but opens a window by the area inside it; kept whole, every start would add a
+/// title bar to the height.
 #[cfg(not(windows))]
-fn standing(_: &Window) -> Option<Bounds<Pixels>> {
-    None
+fn standing(window: &Window) -> Option<Bounds<Pixels>> {
+    Some(Bounds::new(window.bounds().origin, window.viewport_size()))
 }
 
 impl Frame {
@@ -336,6 +339,18 @@ mod tests {
     }
 
     #[test]
+    fn a_title_bar_out_of_reach_brings_the_window_back_on_its_own_monitor() {
+        // Its middle is on the second monitor, its title bar above both.
+        let two = [monitor(1, 0.), monitor(2, 1920.)];
+        let across = Frame {
+            x: 1500.,
+            y: -300.,
+            ..FRAME
+        };
+        assert_eq!(across.back(&two), Some((0, area(920., 0., 1000., 700.))));
+    }
+
+    #[test]
     fn a_damaged_frame_is_not_used() {
         let one = [monitor(1, 0.)];
         for frame in [
@@ -407,6 +422,27 @@ mod tests {
             let new = Opening::new(None, standard, cx);
             assert_eq!(new.bounds.get_bounds().size, standard);
             assert!(new.display.is_none());
+        });
+    }
+
+    #[test]
+    fn a_window_that_filled_nothing_opens_where_it_stood() {
+        let app = TestAppContext::single();
+        app.update(|cx| {
+            let again = Opening::new(Some(FRAME), size(px(300.), px(200.)), cx);
+            assert_eq!(again.bounds, WindowBounds::Windowed(FRAME.bounds()));
+            assert_eq!(again.display, cx.primary_display().map(|d| d.id()));
+        });
+    }
+
+    #[test]
+    fn a_damaged_frame_opens_the_window_in_the_middle() {
+        let app = TestAppContext::single();
+        app.update(|cx| {
+            let standard = size(px(300.), px(200.));
+            let again = Opening::new(Some(Frame::default()), standard, cx);
+            assert_eq!(again.bounds.get_bounds().size, standard);
+            assert!(again.display.is_none());
         });
     }
 }

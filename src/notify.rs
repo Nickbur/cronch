@@ -554,6 +554,20 @@ mod tests {
             "each notification is posted once"
         );
 
+        // Shown the way the engine shows it: from a thread of its own.
+        register(Path::new("."));
+        let (clicks, _) = std::sync::mpsc::channel();
+        let third = crash_message("03:00");
+        Notifier::new(clicks).show(&third, Opens::Window);
+        let started = std::time::Instant::now();
+        let mut taken = take_pending();
+        while taken.is_empty() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            taken = take_pending();
+        }
+        assert_eq!(taken, vec![(third, Opens::Window)]);
+
         use objc2::runtime::AnyObject;
         use objc2::{class, msg_send};
         // SAFETY: two Foundation getters without arguments; the result is only

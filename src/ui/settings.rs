@@ -26,7 +26,7 @@ const DOCS_URL: &str = "https://docs.burakov.net/cronch";
 
 /// The third-party notices of this exact version: the file ships with every
 /// package too, but a link works for the portable and development builds alike.
-fn notices_url() -> String {
+pub(crate) fn notices_url() -> String {
     format!(
         "{}/blob/v{}/THIRD-PARTY-NOTICES",
         env!("CARGO_PKG_REPOSITORY"),
@@ -394,7 +394,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn set_notifications(&mut self, on: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_notifications(&mut self, on: bool, cx: &mut Context<Self>) {
         let status = match self
             .store
             .setting_set(notify::ENABLED_SETTING, if on { "1" } else { "0" })
@@ -474,7 +474,7 @@ impl Workbench {
         row.into_any_element()
     }
 
-    fn set_update_auto(&mut self, on: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_update_auto(&mut self, on: bool, cx: &mut Context<Self>) {
         let status = match self
             .store
             .setting_set(update::AUTO_CHECK_SETTING, if on { "1" } else { "0" })
@@ -757,6 +757,16 @@ fn import_summary(imported: usize, copies: usize, skipped: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{StatusLine, import_rules_file, write_rules_file};
+    use crate::envres::BaseEnv;
+    use crate::model::{LastStatus, Rule, Schedule, ShellKind};
+    use crate::notify::Notifier;
+    use crate::scheduler::EngineHandle;
+    use crate::shell::ShellCatalog;
+    use crate::storage::Store;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
     #[test]
     fn docs_url_is_the_project_guide() {
         assert_eq!(super::DOCS_URL, "https://docs.burakov.net/cronch");
@@ -787,5 +797,122 @@ mod tests {
             "Imported 2 rules (2 added as copies)."
         );
         assert_eq!(import_summary(0, 0, 1), "Imported 0 rules (1 skipped).");
+    }
+
+    fn backup_rule() -> Rule {
+        Rule::new(
+            "Back up notes".into(),
+            "echo saved".into(),
+            ShellKind::Direct,
+            Schedule::Interval { seconds: 3600 },
+        )
+    }
+
+    fn scratch_file(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("cronch-{}-{name}", std::process::id()))
+    }
+
+    /// A scheduler for imports to reload, and the task it runs on.
+    fn start(store: &Store) -> (EngineHandle, tokio::task::JoinHandle<()>) {
+        let env = BaseEnv::resolve();
+        let (notifier, _) = Notifier::recording();
+        let (engine, run) = crate::scheduler::create(
+            store.clone(),
+            Arc::new(ShellCatalog::detect(&env)),
+            Arc::new(env),
+            notifier,
+        );
+        (engine, tokio::spawn(run))
+    }
+
+    async fn stop(engine: EngineHandle, task: tokio::task::JoinHandle<()>) {
+        engine.shutdown();
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn exported_rules_come_back_as_copies_that_never_ran() {
+        let store = Store::open_in_memory().unwrap();
+        let mut original = backup_rule();
+        original.last_status = LastStatus::Failed;
+        original.last_exit_code = Some(3);
+        store.upsert_rule(&original).unwrap();
+        let path = scratch_file("round-trip.json");
+        assert_eq!(
+            write_rules_file(&store, &path),
+            StatusLine::info("Exported 1 rule.")
+        );
+
+        let (engine, task) = start(&store);
+        assert_eq!(
+            import_rules_file(&store, &engine, &path),
+            StatusLine::info("Imported 1 rule (1 added as a copy).")
+        );
+        stop(engine, task).await;
+        std::fs::remove_file(&path).unwrap();
+
+        let rules = store.list_rules().unwrap();
+        assert_eq!(rules.len(), 2);
+        let copy = rules.iter().find(|rule| rule.id != original.id).unwrap();
+        assert_eq!(copy.name, "Back up notes (copy)");
+        assert_eq!(copy.command, original.command);
+        assert_eq!(copy.last_status, LastStatus::Never);
+        assert_eq!(copy.last_exit_code, None);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_rule_in_a_file_is_skipped_and_the_rest_keep_their_ids() {
+        let store = Store::open_in_memory().unwrap();
+        let good = backup_rule();
+        let mut nameless = backup_rule();
+        nameless.name.clear();
+        let path = scratch_file("one-invalid.json");
+        std::fs::write(&path, serde_json::to_vec(&[&good, &nameless]).unwrap()).unwrap();
+
+        let (engine, task) = start(&store);
+        assert_eq!(
+            import_rules_file(&store, &engine, &path),
+            StatusLine::info("Imported 1 rule (1 skipped).")
+        );
+        stop(engine, task).await;
+        std::fs::remove_file(&path).unwrap();
+
+        let rules = store.list_rules().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].id, good.id);
+        assert_eq!(rules[0].name, "Back up notes");
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_read_as_rules_imports_nothing() {
+        let store = Store::open_in_memory().unwrap();
+        let (engine, task) = start(&store);
+
+        let missing = import_rules_file(&store, &engine, &scratch_file("missing.json"));
+        assert!(missing.error);
+        assert!(missing.text.starts_with("Couldn't read the file: "));
+
+        let path = scratch_file("notes.json");
+        std::fs::write(&path, "Buy stamps on Friday").unwrap();
+        let not_rules = import_rules_file(&store, &engine, &path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(not_rules.error);
+        assert!(
+            not_rules
+                .text
+                .starts_with("Couldn't import: this is not a rules file")
+        );
+
+        stop(engine, task).await;
+        assert!(store.list_rules().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_export_into_a_missing_folder_says_what_to_do() {
+        let store = Store::open_in_memory().unwrap();
+        let path = scratch_file("no-such-folder").join("rules.json");
+        let status = write_rules_file(&store, &path);
+        assert!(status.error);
+        assert!(status.text.ends_with("Pick another folder and try again."));
     }
 }

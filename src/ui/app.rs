@@ -126,6 +126,97 @@ fn keep_window(store: &Store, frame: Frame) -> anyhow::Result<()> {
     store.setting_set(WINDOW_SETTING, &serde_json::to_string(&frame)?)
 }
 
+/// What the tray, a second launch and a click on a notification ask of the
+/// window, gathered between two looks of `main`'s loop. One the window can't
+/// take waits for the next look instead of being dropped: a menu of the system
+/// holds the window (Alt+Space, or a frame being dragged or sized on Windows),
+/// or the window is still opening. The window is never gone while Cronch runs:
+/// closing it hides it, and without a tray closing quits.
+pub struct ShowRequest {
+    show: bool,
+    /// The tray's Add rule.
+    add: bool,
+    /// Where a notification click leads; the newest one wins.
+    opens: notify::Opens,
+    /// The log says once that a request waits, not on every look.
+    waiting: bool,
+}
+
+impl Default for ShowRequest {
+    fn default() -> Self {
+        Self {
+            show: false,
+            add: false,
+            opens: notify::Opens::Window,
+            waiting: false,
+        }
+    }
+}
+
+impl ShowRequest {
+    pub fn show(&mut self) {
+        self.show = true;
+    }
+
+    pub fn add_rule(&mut self) {
+        self.add = true;
+    }
+
+    /// A click on a notification. One that only brings the window back keeps
+    /// the place an earlier click asked for.
+    pub fn open(&mut self, target: notify::Opens) {
+        self.show = true;
+        if target != notify::Opens::Window {
+            self.opens = target;
+        }
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.show || self.add
+    }
+
+    /// Show the window and do what was asked. Add rule goes before a
+    /// notification's place. Once the window took it the request is cleared
+    /// and the [`platform::Native`] window comes back for
+    /// [`platform::restore`]; `None` keeps it for the next look.
+    pub fn deliver(
+        &mut self,
+        handle: AnyWindowHandle,
+        workbench: &Entity<Workbench>,
+        cx: &mut impl AppContext,
+    ) -> Option<platform::Native> {
+        let (add, opens) = (self.add, self.opens);
+        let taken = handle.update(cx, |_, window, cx| {
+            platform::show_window(window, cx);
+            workbench.update(cx, |workbench, cx| {
+                if add {
+                    workbench.start_new_rule(window, cx);
+                } else {
+                    match opens {
+                        notify::Opens::Window => {}
+                        notify::Opens::Rule(id) => workbench.show_rule_runs(id, cx),
+                        notify::Opens::Settings => workbench.show_settings(window, cx),
+                    }
+                }
+            });
+            platform::native(window)
+        });
+        match taken {
+            Ok(native) => {
+                *self = Self::default();
+                Some(native)
+            }
+            Err(e) => {
+                if !self.waiting {
+                    log::info!("the window is busy, so it shows once it is free: {e}");
+                    self.waiting = true;
+                }
+                None
+            }
+        }
+    }
+}
+
 impl Workbench {
     #[expect(
         clippy::too_many_arguments,
@@ -191,14 +282,13 @@ impl Workbench {
         let dark = appearance.is_dark(theme::is_dark(cx.window_appearance()));
 
         let tray = tray_ready;
-        let engine_on_close = engine.clone();
         window.on_window_should_close(cx, move |window, cx| {
             if tray.load(Ordering::Relaxed) {
                 platform::hide_window(window, cx);
                 false
             } else {
-                // No tray icon would mean no way back to a hidden window.
-                engine_on_close.shutdown();
+                // No tray icon would mean no way back to a hidden window. The
+                // quit stops the scheduler like every other way out (`main`).
                 cx.quit();
                 true
             }
@@ -486,6 +576,7 @@ impl Workbench {
         };
         let hover = theme.list_hover;
         div()
+            .debug_selector(move || id.into())
             .id(id)
             .w(px(44.))
             .h(px(46.))

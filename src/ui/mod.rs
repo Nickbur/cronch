@@ -13,6 +13,8 @@ pub mod settings;
 pub mod state;
 pub mod theme;
 pub mod widgets;
+#[cfg(test)]
+mod window_tests;
 
 use crate::model::{Rule, RunRecord};
 use crate::notify::Notifier;
