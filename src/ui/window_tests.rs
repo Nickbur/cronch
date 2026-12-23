@@ -6,6 +6,7 @@
 //! recorded, and no test opens a dialog or asks GitHub.
 
 use super::Workbench;
+use super::app::ShowRequest;
 use crate::envres::BaseEnv;
 use crate::model::{Rule, Schedule, ShellKind};
 use crate::notify::{Message, Notifier};
@@ -14,8 +15,8 @@ use crate::shell::ShellCatalog;
 use crate::storage::Store;
 use gpui_kit::base::Root;
 use gpui_kit::{
-    AppContext as _, Bounds, Context, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext,
-    px, size,
+    AnyWindowHandle, AppContext as _, Bounds, Context, Entity, Modifiers, Pixels, TestAppContext,
+    VisualTestContext, px, size,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -67,6 +68,8 @@ fn rule(name: &str, command: &str) -> Rule {
 
 struct Window {
     workbench: Entity<Workbench>,
+    /// What `main` updates the window through.
+    handle: AnyWindowHandle,
     cx: VisualTestContext,
     app: TestAppContext,
     store: Store,
@@ -144,6 +147,7 @@ impl Window {
         let workbench = built.borrow_mut().take().unwrap();
         let mut window = Window {
             workbench,
+            handle: *window,
             cx,
             app,
             store,
@@ -202,6 +206,25 @@ impl Window {
         let result = self.workbench.update_in(&mut self.cx, update);
         self.settle();
         result
+    }
+
+    /// One look of `main`'s loop: what the tray, a second launch or a
+    /// notification asked goes to the window. `false` when it couldn't take it.
+    fn look(&mut self, asked: &mut ShowRequest) -> bool {
+        let workbench = self.workbench.clone();
+        let taken = asked
+            .deliver(self.handle, &workbench, &mut self.cx)
+            .is_some();
+        self.settle();
+        taken
+    }
+
+    /// The same look while something holds the window, as a menu of the
+    /// system does: it runs inside the window's own update, so the window
+    /// can't be updated.
+    fn look_while_held(&mut self, asked: &mut ShowRequest) -> bool {
+        let (handle, workbench) = (self.handle, self.workbench.clone());
+        self.update(|_, _, cx| asked.deliver(handle, &workbench, cx).is_some())
     }
 
     /// Where an element with this id is drawn.

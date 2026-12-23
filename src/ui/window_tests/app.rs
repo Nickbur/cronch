@@ -2,7 +2,9 @@
 
 use super::{ECHO, LONG, Window, rule};
 use crate::model::{LastStatus, OverlapPolicy};
-use crate::ui::state::View;
+use crate::notify::Opens;
+use crate::ui::app::ShowRequest;
+use crate::ui::state::{InspectorTab, View};
 
 #[test]
 fn the_window_opens_on_the_first_rule() {
@@ -91,4 +93,64 @@ fn the_pointer_is_a_hand_over_everything_that_can_be_pressed() {
     ] {
         assert_eq!(window.pointer(place), "PointingHand", "{place}");
     }
+}
+
+#[test]
+fn add_rule_from_the_tray_waits_while_the_window_is_held() {
+    let mut window = Window::open(&[rule("Back up notes", ECHO)]);
+    window.click("rail-history");
+    let mut asked = ShowRequest::default();
+    asked.add_rule();
+    assert!(!window.look_while_held(&mut asked));
+    assert!(!window.look_while_held(&mut asked));
+    assert!(asked.is_pending());
+    assert_eq!(window.read(|this| this.view), View::History);
+    assert!(window.read(|this| this.draft.is_none()));
+
+    assert!(window.look(&mut asked));
+    assert!(!asked.is_pending());
+    assert_eq!(window.read(|this| this.view), View::Rules);
+    assert!(window.read(|this| this.draft.is_some()));
+}
+
+#[test]
+fn a_notification_click_on_a_held_window_opens_its_rule_later() {
+    let notes = rule("Back up notes", ECHO);
+    let photos = rule("Sync photos", ECHO);
+    let mut window = Window::open(&[notes.clone(), photos.clone()]);
+    assert_eq!(window.read(|this| this.selected), Some(notes.id));
+    let mut asked = ShowRequest::default();
+    asked.open(Opens::Rule(photos.id));
+    assert!(!window.look_while_held(&mut asked));
+    // A click on one of Cronch's own notices meanwhile keeps the rule.
+    asked.open(Opens::Window);
+
+    assert!(window.look(&mut asked));
+    assert_eq!(window.read(|this| this.selected), Some(photos.id));
+    assert_eq!(window.read(|this| this.tab), InspectorTab::Runs);
+}
+
+#[test]
+fn the_newest_place_a_click_asked_for_wins() {
+    let notes = rule("Back up notes", ECHO);
+    let mut window = Window::open(std::slice::from_ref(&notes));
+    let mut asked = ShowRequest::default();
+    asked.open(Opens::Rule(notes.id));
+    assert!(!window.look_while_held(&mut asked));
+    asked.open(Opens::Settings);
+
+    assert!(window.look(&mut asked));
+    assert_eq!(window.read(|this| this.view), View::Settings);
+    assert_eq!(window.read(|this| this.tab), InspectorTab::Setup);
+}
+
+#[test]
+fn a_second_launch_brings_the_window_back_as_it_was() {
+    let mut window = Window::open(&[rule("Back up notes", ECHO)]);
+    window.click("rail-history");
+    let mut asked = ShowRequest::default();
+    asked.show();
+    assert!(window.look(&mut asked));
+    assert!(!asked.is_pending());
+    assert_eq!(window.read(|this| this.view), View::History);
 }

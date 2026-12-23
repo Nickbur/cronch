@@ -402,6 +402,7 @@ fn main() -> Result<()> {
                 #[cfg(windows)]
                 let mut title_bar = None;
                 let mut failing_read = Instant::now() - FAILING_REFRESH;
+                let mut asked = app::ShowRequest::default();
                 loop {
                     cx.background_executor()
                         .timer(Duration::from_millis(150))
@@ -425,19 +426,16 @@ fn main() -> Result<()> {
                         });
                     }
 
-                    let mut show = std::fs::remove_file(&request).is_ok();
+                    if std::fs::remove_file(&request).is_ok() {
+                        asked.show();
+                    }
                     if reopen::take_request() {
                         log::info!("Cronch was opened again; showing the window");
-                        show = true;
+                        asked.show();
                     }
-                    let mut opens = notify::Opens::Window;
                     while let Ok(target) = clicks.try_recv() {
-                        show = true;
-                        if target != notify::Opens::Window {
-                            opens = target;
-                        }
+                        asked.open(target);
                     }
-                    let mut add = false;
                     let mut toggle = false;
                     let mut quit = std::fs::remove_file(&quit_request).is_ok();
                     if quit {
@@ -447,9 +445,9 @@ fn main() -> Result<()> {
                         while let Ok(event) = MenuEvent::receiver().try_recv() {
                             let id = event.id();
                             if id == &tray.id_add {
-                                add = true;
+                                asked.add_rule();
                             } else if id == &tray.id_open {
-                                show = true;
+                                asked.show();
                             } else if id == &tray.id_toggle {
                                 toggle = true;
                             } else if id == &tray.id_quit {
@@ -461,7 +459,7 @@ fn main() -> Result<()> {
                             if let TrayIconEvent::Click { button, .. } = event
                                 && button == tray_icon::MouseButton::Left
                             {
-                                show = true;
+                                asked.show();
                             }
                         }
                     }
@@ -474,34 +472,11 @@ fn main() -> Result<()> {
                         }
                     }
 
-                    if (show || add)
+                    if asked.is_pending()
                         && let Some((handle, workbench)) = handle_slot.borrow().clone()
+                        && let Some(native) = asked.deliver(handle, &workbench, cx)
                     {
-                        let result = handle.update(cx, |_, window, cx| {
-                            platform::show_window(window, cx);
-                            if add {
-                                workbench.update(cx, |workbench, cx| {
-                                    workbench.start_new_rule(window, cx)
-                                });
-                            } else {
-                                match opens {
-                                    notify::Opens::Window => {}
-                                    notify::Opens::Rule(id) => workbench
-                                        .update(cx, |workbench, cx| {
-                                            workbench.show_rule_runs(id, cx)
-                                        }),
-                                    notify::Opens::Settings => workbench
-                                        .update(cx, |workbench, cx| {
-                                            workbench.show_settings(window, cx)
-                                        }),
-                                }
-                            }
-                            platform::native(window)
-                        });
-                        match result {
-                            Ok(native) => platform::restore(native),
-                            Err(e) => log::warn!("cannot show the window: {e}"),
-                        }
+                        platform::restore(native);
                     }
 
                     // GPUI paints the Windows title bar in the system theme;
